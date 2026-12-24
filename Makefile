@@ -25,26 +25,28 @@ RUST_EXAMPLE := $(BUILDDIR)/ffi_rust_example
 
 LDFLAGS_PRIVATE := -lssl -lcrypto -lX11 -lXtst -lbluetooth -lwayland-client -lxkbcommon -ldl -lpthread -lm
 
-.PHONY: all cli lib pc examples test test-ffi test-blood check lint clean install
+.PHONY: all cli lib pc examples test test-ffi test-blood test-blood-lib check lint clean install
 
 all: cli lib pc
 
 cli: $(CLI)
 
 $(CLI):
-	$(BLOOD) build -o $(CLI)
+	$(BLOOD) build linux_auto.cli.main -o $(CLI)
 
 lib: $(SO) $(A)
 
-$(SO): include/linux_auto.h native/linux_auto_ffi.c ffi.blood ffi_codec.blood ffi_session.blood ffi_transport.blood package.blood
-	mkdir -p $(LIBDIR) $(BUILDDIR)
-	$(BLOOD) build linux_auto --emit cdylib --rt-prefix la --emit-header $(BUILDDIR)/blood_exports.h -o $(SO)
+CABI_SRC := cabi/package.blood cabi/ffi.blood cabi/ffi_codec.blood cabi/ffi_session.blood cabi/ffi_transport.blood cabi/linux_auto_ffi.c include/linux_auto.h package.blood
 
-$(A): include/linux_auto.h native/linux_auto_ffi.c ffi.blood ffi_codec.blood ffi_session.blood ffi_transport.blood package.blood
+$(SO): $(CABI_SRC)
+	mkdir -p $(LIBDIR) $(BUILDDIR)
+	$(BLOOD) build linux_auto.cabi --emit cdylib --rt-prefix la --emit-header $(BUILDDIR)/blood_exports.h -o $(SO)
+
+$(A): $(CABI_SRC)
 	mkdir -p $(LIBDIR) $(BUILDDIR)
 	cp package.blood $(BUILDDIR)/package.blood.with-libs
 	python3 -c "import pathlib; p=pathlib.Path('package.blood'); t=p.read_text(); s=t.find('libs: ['); e=t.find(']', s); p.write_text(t[:s]+'libs: []'+t[e+1:] if s>=0 and e>s else t)"
-	$(BLOOD) build linux_auto --emit staticlib --rt-prefix la -o $(A); status=$$?; \
+	$(BLOOD) build linux_auto.cabi --emit staticlib --rt-prefix la -o $(A); status=$$?; \
 	  mv $(BUILDDIR)/package.blood.with-libs package.blood; \
 	  exit $$status
 
@@ -87,6 +89,11 @@ lint:
 
 test-blood:
 	$(BLOOD) test --timeout 90
+
+test-blood-lib:
+	mkdir -p $(BUILDDIR)
+	$(BLOOD) build linux_auto.example.main -o $(BUILDDIR)/blood_lib_example
+	$(BUILDDIR)/blood_lib_example
 
 test-ffi: $(C_TEST) $(C_TEST_STATIC) $(C_EXAMPLE) $(CXX_EXAMPLE) $(RUST_EXAMPLE)
 	LD_LIBRARY_PATH=$(CURDIR)/$(LIBDIR):$$LD_LIBRARY_PATH ./$(C_TEST)

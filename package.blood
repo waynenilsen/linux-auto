@@ -1,7 +1,13 @@
+/// Blood library for the Android Auto phone stack (`namespace linux_auto`).
+///
+/// This root package is what Git consumers fetch. The CLI and C ABI live in
+/// workspace members (`cli`, `cabi`) so a Blood importer does not have to
+/// approve `@export` callbacks or typecheck the program's `provide`.
+///
+/// Consumers must set `allow_ffi: true` (OpenSSL TLS 1.2 plus native I/O).
 Package {
     name: "linux_auto"
     version: "0.1.0"
-    entry: "linux_auto.main"
     deps: [Dep { name: "proto", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "uint", source: .Blood }]
     ffi: Ffi {
         symbols: [
@@ -59,8 +65,6 @@ Package {
             "aoa_close",
             "aoa_udc_present",
             "aoa_accessory_present",
-            "la_*",
-            "la__*",
         ]
         linux: Link {
             c_sources: [
@@ -72,7 +76,6 @@ Package {
                 "native/linux_io.c",
                 "native/usb_aoa.c",
                 "native/proc.c",
-                "native/linux_auto_ffi.c",
                 "native/protocols/wlr-virtual-pointer-unstable-v1-protocol.c",
                 "native/protocols/wlr-screencopy-unstable-v1-protocol.c",
                 "native/protocols/virtual-keyboard-unstable-v1-protocol.c",

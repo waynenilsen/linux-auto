@@ -1,0 +1,54 @@
+namespace linux_auto.example
+
+fn say(text: str) needs { std.sys.Stdio } {
+    let line = "$text\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line).view_of()) ?? ()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let plain = linux_auto.frame.plaintext(linux_auto.ids.VERSION_REQUEST, [0, 1, 0, 6])
+        let wire = linux_auto.frame.encode_plain(0, false, false, plain.view_of())
+        if wire.len() < 6 {
+            say("frame encode failed")
+            return 1
+        }
+
+        let touch = linux_auto.proto_aap.encode_touch(100, 200, 0)
+        if touch.len() == 0 {
+            say("touch encode failed")
+            return 1
+        }
+
+        let choice = linux_auto.audio.parse("none")
+        let silence = linux_auto.audio.silence()
+        if linux_auto.audio.Choice.name(choice) != "none" || silence.len() == 0 {
+            say("audio helpers failed")
+            return 1
+        }
+
+        let dir = "/tmp/linux-auto-blood-lib-example-certs"
+        let id = linux_auto.certs.generate(dir, "linux-auto-example") ?? {
+            say("cert generate failed")
+            return 2
+        }
+        let report = linux_auto.certs.inspect(id.cert_pem.view_of(), id.key_pem.view_of(), []) ?? {
+            say("cert inspect failed")
+            return 3
+        }
+        if !report.key_match {
+            say("cert key mismatch")
+            return 4
+        }
+
+        let phone = linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of()) ?? {
+            say("session open failed")
+            return 5
+        }
+        linux_auto.session.Phone.close(phone)
+
+        say("linux-auto Blood library example ok")
+        say("frames=${wire.len()} touch=${touch.len()} subject=${report.subject}")
+        0
+    }
+}

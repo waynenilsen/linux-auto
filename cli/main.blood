@@ -1,4 +1,4 @@
-namespace linux_auto
+namespace linux_auto.cli
 
 fn say(text: str) needs { std.sys.Stdio } {
     let line = "$text\n"
@@ -33,52 +33,6 @@ fn usage() needs { std.sys.Stdio } {
     say("  adb forward tcp:5277 tcp:5277")
 }
 
-pub fn arg_value(args: Vec<str>, name: str) -> str {
-    let i: u64 = 0
-    while i + 1 < args.len() {
-        if args[i] == name { return args[i + 1].clone() }
-        i += 1
-    }
-    ""
-}
-
-pub fn has_flag(args: Vec<str>, name: str) -> bool {
-    for a in args {
-        if a == name { return true }
-    }
-    false
-}
-
-fn parse_port(text: str, fallback: u16) -> u16 {
-    if text.is_empty() { return fallback }
-    let n = std.num.parse_u64(text) ?? fallback.to_u64()
-    if n > 65535 { fallback } else { n.to_u16() }
-}
-
-pub fn options_from(args: Vec<str>) -> linux_auto.daemon.Options {
-    let opt = linux_auto.daemon.Options.defaults()
-    opt.display = !has_flag(args, "--no-display")
-    opt.backend = linux_auto.backend.parse(arg_value(args, "--backend"))
-    let cert = arg_value(args, "--cert")
-    let key = arg_value(args, "--key")
-    let ca = arg_value(args, "--ca")
-    if !cert.is_empty() { opt.cert = cert }
-    if !key.is_empty() { opt.key = key }
-    if !ca.is_empty() { opt.ca = ca }
-    let dir = arg_value(args, "--cert-dir")
-    if !dir.is_empty() { opt.cert_dir = dir }
-    let mode = arg_value(args, "--cert-mode")
-    if mode == "custom" || mode == "self-signed" {
-        opt.cert_mode = mode
-    } else if !opt.cert.is_empty() && !opt.key.is_empty() {
-        opt.cert_mode = "custom"
-    }
-    opt.allow_expired = has_flag(args, "--allow-expired-cert")
-    opt.audio = linux_auto.audio.parse(arg_value(args, "--audio"))
-    opt.audio_codec = linux_auto.audio.parse_codec(arg_value(args, "--audio-codec"))
-    opt
-}
-
 pub fn main() -> u8 {
     provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland, linux_auto.native.Usb } {
         let args = std.os.args()
@@ -98,18 +52,18 @@ pub fn main() -> u8 {
             }
             return linux_auto.certs.run_cli(args[1].clone(), args)
         }
-        let opt = options_from(args)
+        let opt = linux_auto.options_from(args)
         let result = try {
             if cmd == "listen" {
-                let port = parse_port(arg_value(args, "--port"), 5277)
+                let port = linux_auto.parse_port(linux_auto.arg_value(args, "--port"), 5277)
                 linux_auto.daemon.serve_tcp(port, opt)?
             } else if cmd == "connect" {
-                let host = arg_value(args, "--host")
+                let host = linux_auto.arg_value(args, "--host")
                 if host.is_empty() { fail linux_auto.daemon.Error { code: 20 } }
-                let port = parse_port(arg_value(args, "--port"), 5277)
+                let port = linux_auto.parse_port(linux_auto.arg_value(args, "--port"), 5277)
                 linux_auto.daemon.connect_tcp(host, port, opt)?
             } else if cmd == "usb" {
-                let mode_s = arg_value(args, "--mode")
+                let mode_s = linux_auto.arg_value(args, "--mode")
                 let mode = if mode_s == "accessory" { linux_auto.usb.MODE_ACCESSORY } else if mode_s == "gadget" { linux_auto.usb.MODE_GADGET } else { linux_auto.usb.MODE_AUTO }
                 linux_auto.daemon.serve_usb(mode, opt)?
             } else if cmd == "usb-status" {
@@ -120,9 +74,9 @@ pub fn main() -> u8 {
                     say("no USB device controller and no /dev/usb_accessory; wired AOA needs a peripheral-mode UDC")
                 }
             } else if cmd == "wireless" {
-                let bt = arg_value(args, "--bt")
+                let bt = linux_auto.arg_value(args, "--bt")
                 if bt.is_empty() { fail linux_auto.daemon.Error { code: 21 } }
-                let ch_s = arg_value(args, "--channel")
+                let ch_s = linux_auto.arg_value(args, "--channel")
                 let ch = if ch_s.is_empty() { 1 } else { (std.num.parse_u64(ch_s) ?? 1).to_i32() }
                 linux_auto.daemon.serve_wireless(bt, ch, opt)?
             } else if cmd == "wireless-proof" {
@@ -132,10 +86,10 @@ pub fn main() -> u8 {
             } else if cmd == "wired-proof" {
                 linux_auto.daemon.wired_proof()?
             } else if cmd == "loopback" {
-                let shots = arg_value(args, "--shots")
+                let shots = linux_auto.arg_value(args, "--shots")
                 linux_auto.daemon.loopback(opt, shots)?
             } else if cmd == "demo" {
-                let shots = arg_value(args, "--shots")
+                let shots = linux_auto.arg_value(args, "--shots")
                 let dir = if shots.is_empty() { "/opt/cursor/artifacts" } else { shots }
                 let demo = opt
                 demo.display = true
@@ -143,8 +97,8 @@ pub fn main() -> u8 {
                 demo.height = 720
                 linux_auto.daemon.loopback(demo, dir)?
             } else if cmd == "car-ui" {
-                let w_s = arg_value(args, "--width")
-                let h_s = arg_value(args, "--height")
+                let w_s = linux_auto.arg_value(args, "--width")
+                let h_s = linux_auto.arg_value(args, "--height")
                 let w = if args.len() > 1 { (std.num.parse_u64(args[1]) ?? 1280).to_i32() } else if w_s.is_empty() { 1280 } else { (std.num.parse_u64(w_s) ?? 1280).to_i32() }
                 let h = if args.len() > 2 { (std.num.parse_u64(args[2]) ?? 720).to_i32() } else if h_s.is_empty() { 720 } else { (std.num.parse_u64(h_s) ?? 720).to_i32() }
                 let name = std.bytes.of_str("")
@@ -157,8 +111,8 @@ pub fn main() -> u8 {
                 let name = std.bytes.of_str(display)
                 let _ = linux_auto.native.Wayland.wayland_grab_run(name.view_of(), w, h, fps)
             } else if cmd == "hu-sim" {
-                let host = arg_value(args, "--host")
-                let port = parse_port(arg_value(args, "--port"), 5277)
+                let host = linux_auto.arg_value(args, "--host")
+                let port = linux_auto.parse_port(linux_auto.arg_value(args, "--port"), 5277)
                 let target = if host.is_empty() { "127.0.0.1" } else { host }
                 linux_auto.daemon.hu_sim(target, port, 1280, 720, 160, "/tmp/linux-auto-certs")?
             } else if cmd == "extract-key" {
