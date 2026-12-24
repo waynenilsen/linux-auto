@@ -1,0 +1,11 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: linux-auto
+Description: Android Auto phone stack (C ABI)
+Version: @VERSION@
+Libs: -L${libdir} -llinux_auto
+Libs.private: -lssl -lcrypto -lX11 -lXtst -lbluetooth -ldl -lpthread -lm
+Cflags: -I${includedir}

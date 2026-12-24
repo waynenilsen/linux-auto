@@ -1,0 +1,73 @@
+namespace linux_auto.ffi
+
+@export("la_tcp_listen")
+pub fn la_tcp_listen(port: u16, mut fd_out: i32, mut bound_out: u16) -> i32 {
+    provide { std.sys.Host, Heap } {
+        let pair = linux_auto.link.listen(port) ?? {
+            return err(ERR_IO)
+        }
+        fd_out = pair.0
+        bound_out = pair.1
+        ok()
+    }
+}
+
+@export("la_tcp_accept")
+pub fn la_tcp_accept(listener: i32, mut fd_out: i32) -> i32 {
+    provide { std.sys.Host, Heap } {
+        let client = linux_auto.link.accept(listener) ?? {
+            return err(ERR_IO)
+        }
+        let .Some(raw) = client else {
+            fd_out = -1
+            return err(ERR_AGAIN)
+        }
+        fd_out = raw
+        ok()
+    }
+}
+
+@export("la_tcp_connect")
+pub fn la_tcp_connect(host: Option<std.ffi.CStr>, port: u16, mut fd_out: i32) -> i32 {
+    provide { std.sys.Host, Heap } {
+        let name = cstr_to_str(host)
+        if name.is_empty() { return err(ERR_INVALID_ARG) }
+        let raw = linux_auto.link.connect(name, port) ?? {
+            return err(ERR_IO)
+        }
+        fd_out = raw
+        ok()
+    }
+}
+
+@export("la_fd_close")
+pub fn la_fd_close(fd: i32) -> i32 {
+    provide { std.sys.Host, linux_auto.native.Io, Heap } {
+        if fd < 0 { return err(ERR_INVALID_ARG) }
+        let link = linux_auto.link.Link.tcp(fd)
+        linux_auto.link.Link.close(mut link)
+        ok()
+    }
+}
+
+@export("la_usb_status")
+pub fn la_usb_status(mut udc: bool, mut accessory: bool) -> i32 {
+    provide { linux_auto.native.Usb, Heap } {
+        let st = linux_auto.usb.status()
+        udc = st.udc
+        accessory = st.accessory
+        ok()
+    }
+}
+
+@export("la_rfcomm_connect")
+pub fn la_rfcomm_connect(addr: Option<std.ffi.CStr>, channel: i32, mut fd_out: i32) -> i32 {
+    provide { linux_auto.native.Io, Heap } {
+        let text = cstr_to_str(addr)
+        if text.is_empty() { return err(ERR_INVALID_ARG) }
+        let raw = linux_auto.native.Io.rfcomm_connect(std.bytes.of_str(text).view_of(), channel)
+        if raw < 0 { return err(ERR_IO) }
+        fd_out = raw
+        ok()
+    }
+}

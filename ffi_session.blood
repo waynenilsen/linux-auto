@@ -1,0 +1,459 @@
+namespace linux_auto.ffi
+
+pub struct FfiSession {
+    pub phone: linux_auto.session.Phone
+    pub user: u64
+    pub on_video: u64
+    pub on_touch: u64
+    pub on_key: u64
+    pub on_state: u64
+    pub last_state: u8
+    pub last_touch: u32
+    pub last_key: u32
+    pub video_notified: bool
+    pub has_link: bool
+    pub link: linux_auto.link.Link
+}
+
+pub struct FfiHu {
+    pub hu: linux_auto.headunit.HeadUnit
+}
+
+priv fn identity_of(c: FfiConfig, phone: bool) -> Option<linux_auto.certs.Identity> needs { std.sys.Host } {
+    if c.cert.len() > 0 && c.key.len() > 0 {
+        return .Some(linux_auto.certs.Identity { cert_pem: c.cert.clone(), key_pem: c.key.clone() })
+    }
+    let dir = if c.cert_dir.is_empty() { "/tmp/linux-auto-certs" } else { c.cert_dir.clone() }
+    if phone {
+        let got = linux_auto.certs.ensure(
+            std.path.join(dir, "phone-cert.pem"),
+            std.path.join(dir, "phone-key.pem"),
+            dir,
+        ) ?? { return .None }
+        return .Some(got)
+    }
+    let hu_dir = std.path.join(dir, "hu")
+    let got = linux_auto.certs.ensure(
+        std.path.join(hu_dir, "phone-cert.pem"),
+        std.path.join(hu_dir, "phone-key.pem"),
+        hu_dir,
+    ) ?? { return .None }
+    .Some(got)
+}
+
+priv fn drain_callbacks(mut s: FfiSession) needs { Heap } {
+    if s.phone.state != s.last_state {
+        Heap.la__cb_state(s.on_state, s.user, s.last_state.to_i32(), s.phone.state.to_i32())
+        s.last_state = s.phone.state
+    }
+    if !s.video_notified && s.phone.video_ch != 0 {
+        Heap.la__cb_video(s.on_video, s.user, s.phone.width, s.phone.height, s.phone.dpi, s.phone.fps)
+        s.video_notified = true
+    }
+    while s.last_touch.to_u64() < s.phone.touches.len() {
+        let ev = s.phone.touches[s.last_touch.to_u64()]
+        Heap.la__cb_touch(s.on_touch, s.user, ev.0, ev.1, ev.2)
+        s.last_touch += 1
+    }
+    if s.phone.key_count > s.last_key {
+        Heap.la__cb_key(s.on_key, s.user, s.phone.keycode, if s.phone.key_down { 1 } else { 0 })
+        s.last_key = s.phone.key_count
+    }
+}
+
+priv fn map_session_err(code: u16) -> i32 {
+    if code == linux_auto.session.ERR_TLS { ERR_TLS }
+    else if code == linux_auto.session.ERR_AUTH { ERR_AUTH }
+    else { ERR_PROTO }
+}
+
+@export("la_session_create")
+pub fn la_session_create(cfg: u64) -> u64 {
+    provide { std.sys.Host, linux_auto.tls.Native, Heap } {
+        let snapshot = FfiConfig.defaults()
+        if cfg != 0 {
+            let .Some(c) = take_cfg(cfg) else {
+                Heap.la__set_error(ERR_HANDLE)
+                return 0
+            }
+            snapshot.width = c.width
+            snapshot.height = c.height
+            snapshot.dpi = c.dpi
+            snapshot.fps = c.fps
+            snapshot.cert = c.cert.clone()
+            snapshot.key = c.key.clone()
+            snapshot.cert_dir = c.cert_dir.clone()
+            snapshot.label = c.label.clone()
+            snapshot.device_name = c.device_name.clone()
+            put_cfg(cfg, move c)
+        }
+        let .Some(id) = identity_of(snapshot, true) else {
+            Heap.la__set_error(ERR_IO)
+            return 0
+        }
+        let phone = linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of()) ?? {
+            Heap.la__set_error(ERR_TLS)
+            return 0
+        }
+        phone.label = snapshot.label.clone()
+        phone.device_name = snapshot.device_name.clone()
+        let s = FfiSession {
+            phone,
+            user: 0,
+            on_video: 0,
+            on_touch: 0,
+            on_key: 0,
+            on_state: 0,
+            last_state: linux_auto.session.ST_VERSION,
+            last_touch: 0,
+            last_key: 0,
+            video_notified: false,
+            has_link: false,
+            link: linux_auto.link.Link.fd(-1, false),
+        }
+        let h = std.hot.box_new_shared<FfiSession>(move s)
+        if h == 0 { Heap.la__set_error(ERR_NOMEM) } else { Heap.la__set_error(OK) }
+        h
+    }
+}
+
+@export("la_session_destroy")
+pub fn la_session_destroy(h: u64) {
+    if h == 0 { return }
+    provide { linux_auto.tls.Native, std.sys.Host, linux_auto.native.Io } {
+        match std.hot.try_box_into_inner<FfiSession>(h) {
+            .Some(s) => {
+                if s.has_link { linux_auto.link.Link.close(mut s.link) }
+                linux_auto.session.Phone.close(s.phone)
+            },
+            .None => (),
+        }
+    }
+}
+
+@export("la_session_set_callbacks")
+pub fn la_session_set_callbacks(h: u64, cb: LaCallbacks) -> i32 needs { Heap } {
+    if h == 0 { return err(ERR_HANDLE) }
+    let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return err(ERR_HANDLE) }
+    s.user = cb.user
+    s.on_video = cb.on_video_config
+    s.on_touch = cb.on_touch_event
+    s.on_key = cb.on_key_event
+    s.on_state = cb.on_state_change
+    let _ = std.hot.box_put<FfiSession>(h, move s)
+    ok()
+}
+
+@export("la_session_feed_bytes")
+pub fn la_session_feed_bytes(h: u64, data: [u8]) -> i32 {
+    provide { linux_auto.tls.Native, Heap } {
+        if h == 0 { return err(ERR_HANDLE) }
+        let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return err(ERR_HANDLE) }
+        let failed = try {
+            linux_auto.session.Phone.on_bytes(mut s.phone, data)?
+            false
+        } catch {
+            linux_auto.session.Error { code } => {
+                drain_callbacks(mut s)
+                let mapped = map_session_err(code)
+                let _ = std.hot.box_put<FfiSession>(h, move s)
+                return err(mapped)
+            },
+        }
+        let _ = failed
+        drain_callbacks(mut s)
+        let _ = std.hot.box_put<FfiSession>(h, move s)
+        ok()
+    }
+}
+
+@export("la_session_take_out")
+pub fn la_session_take_out(h: u64, mut out: LaBuffer) -> i32 needs { Heap } {
+    if h == 0 { return err(ERR_HANDLE) }
+    let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return err(ERR_HANDLE) }
+    let bytes = linux_auto.session.Phone.take_out(mut s.phone)
+    let _ = std.hot.box_put<FfiSession>(h, move s)
+    fill_buf(mut out, bytes.view_of())
+}
+
+@export("la_session_push_h264_frame")
+pub fn la_session_push_h264_frame(h: u64, ts_us: u64, nal: [u8]) -> i32 {
+    provide { linux_auto.tls.Native, Heap } {
+        if h == 0 { return err(ERR_HANDLE) }
+        let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return err(ERR_HANDLE) }
+        let sent = try {
+            linux_auto.session.Phone.send_video(mut s.phone, ts_us, nal)?
+        } catch {
+            linux_auto.session.Error { code } => {
+                let mapped = map_session_err(code)
+                let _ = std.hot.box_put<FfiSession>(h, move s)
+                return err(mapped)
+            },
+        }
+        let _ = std.hot.box_put<FfiSession>(h, move s)
+        if sent { ok() } else { err(ERR_STATE) }
+    }
+}
+
+@export("la_session_push_codec_config")
+pub fn la_session_push_codec_config(h: u64, data: [u8]) -> i32 {
+    provide { linux_auto.tls.Native, Heap } {
+        if h == 0 { return err(ERR_HANDLE) }
+        let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return err(ERR_HANDLE) }
+        try {
+            linux_auto.session.Phone.send_codec(mut s.phone, data)?
+        } catch {
+            linux_auto.session.Error { code } => {
+                let mapped = map_session_err(code)
+                let _ = std.hot.box_put<FfiSession>(h, move s)
+                return err(mapped)
+            },
+        }
+        let _ = std.hot.box_put<FfiSession>(h, move s)
+        ok()
+    }
+}
+
+@export("la_session_push_audio")
+pub fn la_session_push_audio(h: u64, ts_us: u64, pcm: [u8]) -> i32 {
+    provide { linux_auto.tls.Native, Heap } {
+        if h == 0 { return err(ERR_HANDLE) }
+        let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return err(ERR_HANDLE) }
+        try {
+            linux_auto.session.Phone.send_audio(mut s.phone, ts_us, pcm)?
+        } catch {
+            linux_auto.session.Error { code } => {
+                let mapped = map_session_err(code)
+                let _ = std.hot.box_put<FfiSession>(h, move s)
+                return err(mapped)
+            },
+        }
+        let _ = std.hot.box_put<FfiSession>(h, move s)
+        ok()
+    }
+}
+
+@export("la_session_state")
+pub fn la_session_state(h: u64) -> i32 needs { Heap } {
+    if h == 0 { return -1 }
+    let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return -1 }
+    let st = s.phone.state.to_i32()
+    let _ = std.hot.box_put<FfiSession>(h, move s)
+    st
+}
+
+@export("la_session_info")
+pub fn la_session_info(h: u64, mut out: LaSessionInfo) -> i32 needs { Heap } {
+    if h == 0 { return err(ERR_HANDLE) }
+    let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return err(ERR_HANDLE) }
+    out.state = s.phone.state.to_i32()
+    out.width = s.phone.width
+    out.height = s.phone.height
+    out.dpi = s.phone.dpi
+    out.fps = s.phone.fps
+    out.video_ch = s.phone.video_ch
+    out.input_ch = s.phone.input_ch
+    out.sensor_ch = s.phone.sensor_ch
+    out.audio_ch = s.phone.audio_ch
+    out.video_started = if s.phone.video_started { 1 } else { 0 }
+    out.can_send_video = if linux_auto.session.Phone.can_send_video(s.phone) { 1 } else { 0 }
+    out.frames_sent = s.phone.frames_sent
+    out.touch_count = s.phone.touch_count
+    let _ = std.hot.box_put<FfiSession>(h, move s)
+    ok()
+}
+
+@export("la_session_set_fd")
+pub fn la_session_set_fd(h: u64, fd: i32, kind: i32) -> i32 needs { Heap } {
+    if h == 0 { return err(ERR_HANDLE) }
+    if fd < 0 { return err(ERR_INVALID_ARG) }
+    let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return err(ERR_HANDLE) }
+    if kind == 0 {
+        s.link = linux_auto.link.Link.tcp(fd)
+    } else {
+        s.link = linux_auto.link.Link.fd(fd, kind == 2)
+    }
+    s.has_link = true
+    let _ = std.hot.box_put<FfiSession>(h, move s)
+    ok()
+}
+
+@export("la_session_step")
+pub fn la_session_step(h: u64) -> i32 {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, Heap } {
+        if h == 0 { return err(ERR_HANDLE) }
+        let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return err(ERR_HANDLE) }
+        if !s.has_link {
+            let _ = std.hot.box_put<FfiSession>(h, move s)
+            return err(ERR_STATE)
+        }
+        try {
+            let _ = linux_auto.link.Link.read_some(mut s.link)?
+        } catch {
+            linux_auto.link.Error { code } => {
+                let mapped = if code == linux_auto.link.ERR_CLOSED { ERR_CLOSED } else { ERR_IO }
+                let _ = std.hot.box_put<FfiSession>(h, move s)
+                return err(mapped)
+            },
+        }
+        if s.link.inbox.len() > 0 {
+            let chunk = s.link.inbox.view_of().to_vec()
+            s.link.inbox.clear()
+            try {
+                linux_auto.session.Phone.on_bytes(mut s.phone, chunk.view_of())?
+            } catch {
+                linux_auto.session.Error { code } => {
+                    drain_callbacks(mut s)
+                    let mapped = map_session_err(code)
+                    let _ = std.hot.box_put<FfiSession>(h, move s)
+                    return err(mapped)
+                },
+            }
+        }
+        drain_callbacks(mut s)
+        let out = linux_auto.session.Phone.take_out(mut s.phone)
+        if out.len() > 0 { linux_auto.link.Link.queue(mut s.link, out.view_of()) }
+        try {
+            linux_auto.link.Link.flush(mut s.link)?
+        } catch {
+            linux_auto.link.Error { code } => {
+                let mapped = if code == linux_auto.link.ERR_CLOSED { ERR_CLOSED } else { ERR_IO }
+                let _ = std.hot.box_put<FfiSession>(h, move s)
+                return err(mapped)
+            },
+        }
+        let _ = std.hot.box_put<FfiSession>(h, move s)
+        ok()
+    }
+}
+
+@export("la_hu_create")
+pub fn la_hu_create(cfg: u64) -> u64 {
+    provide { std.sys.Host, linux_auto.tls.Native, Heap } {
+        let snapshot = FfiConfig.defaults()
+        if cfg != 0 {
+            let .Some(c) = take_cfg(cfg) else {
+                Heap.la__set_error(ERR_HANDLE)
+                return 0
+            }
+            snapshot.width = c.width
+            snapshot.height = c.height
+            snapshot.dpi = c.dpi
+            snapshot.cert = c.cert.clone()
+            snapshot.key = c.key.clone()
+            snapshot.cert_dir = c.cert_dir.clone()
+            put_cfg(cfg, move c)
+        }
+        let .Some(id) = identity_of(snapshot, false) else {
+            Heap.la__set_error(ERR_IO)
+            return 0
+        }
+        let hu = linux_auto.headunit.HeadUnit.open(
+            id.cert_pem.view_of(),
+            id.key_pem.view_of(),
+            snapshot.width,
+            snapshot.height,
+            snapshot.dpi,
+        ) ?? {
+            Heap.la__set_error(ERR_TLS)
+            return 0
+        }
+        let wrap = FfiHu { hu }
+        let h = std.hot.box_new_shared<FfiHu>(move wrap)
+        if h == 0 { Heap.la__set_error(ERR_NOMEM) } else { Heap.la__set_error(OK) }
+        h
+    }
+}
+
+@export("la_hu_destroy")
+pub fn la_hu_destroy(h: u64) {
+    if h == 0 { return }
+    provide { linux_auto.tls.Native } {
+        match std.hot.try_box_into_inner<FfiHu>(h) {
+            .Some(w) => linux_auto.headunit.HeadUnit.close(w.hu),
+            .None => (),
+        }
+    }
+}
+
+@export("la_hu_begin")
+pub fn la_hu_begin(h: u64) -> i32 {
+    provide { linux_auto.tls.Native, Heap } {
+        if h == 0 { return err(ERR_HANDLE) }
+        let .Some(w) = std.hot.try_box_take<FfiHu>(h) else { return err(ERR_HANDLE) }
+        try {
+            linux_auto.headunit.HeadUnit.begin(mut w.hu)?
+        } catch {
+            linux_auto.headunit.Error { code: _ } => {
+                let _ = std.hot.box_put<FfiHu>(h, move w)
+                return err(ERR_PROTO)
+            },
+        }
+        let _ = std.hot.box_put<FfiHu>(h, move w)
+        ok()
+    }
+}
+
+@export("la_hu_feed_bytes")
+pub fn la_hu_feed_bytes(h: u64, data: [u8]) -> i32 {
+    provide { linux_auto.tls.Native, Heap } {
+        if h == 0 { return err(ERR_HANDLE) }
+        let .Some(w) = std.hot.try_box_take<FfiHu>(h) else { return err(ERR_HANDLE) }
+        try {
+            linux_auto.headunit.HeadUnit.on_bytes(mut w.hu, data)?
+        } catch {
+            linux_auto.headunit.Error { code } => {
+                let mapped = if code == 2 { ERR_TLS } else { ERR_PROTO }
+                let _ = std.hot.box_put<FfiHu>(h, move w)
+                return err(mapped)
+            },
+        }
+        let _ = std.hot.box_put<FfiHu>(h, move w)
+        ok()
+    }
+}
+
+@export("la_hu_take_out")
+pub fn la_hu_take_out(h: u64, mut out: LaBuffer) -> i32 needs { Heap } {
+    if h == 0 { return err(ERR_HANDLE) }
+    let .Some(w) = std.hot.try_box_take<FfiHu>(h) else { return err(ERR_HANDLE) }
+    let bytes = linux_auto.headunit.HeadUnit.take_out(mut w.hu)
+    let _ = std.hot.box_put<FfiHu>(h, move w)
+    fill_buf(mut out, bytes.view_of())
+}
+
+@export("la_hu_send_touch")
+pub fn la_hu_send_touch(h: u64, x: u32, y: u32, action: u32) -> i32 {
+    provide { linux_auto.tls.Native, Heap } {
+        if h == 0 { return err(ERR_HANDLE) }
+        let .Some(w) = std.hot.try_box_take<FfiHu>(h) else { return err(ERR_HANDLE) }
+        try {
+            linux_auto.headunit.HeadUnit.send_touch(mut w.hu, x, y, action)?
+        } catch {
+            linux_auto.headunit.Error { code: _ } => {
+                let _ = std.hot.box_put<FfiHu>(h, move w)
+                return err(ERR_PROTO)
+            },
+        }
+        let _ = std.hot.box_put<FfiHu>(h, move w)
+        ok()
+    }
+}
+
+@export("la_hu_frames")
+pub fn la_hu_frames(h: u64) -> u32 {
+    if h == 0 { return 0 }
+    let .Some(w) = std.hot.try_box_take<FfiHu>(h) else { return 0 }
+    let n = w.hu.frames
+    let _ = std.hot.box_put<FfiHu>(h, move w)
+    n
+}
+
+@export("la_hu_video_started")
+pub fn la_hu_video_started(h: u64) -> u8 {
+    if h == 0 { return 0 }
+    let .Some(w) = std.hot.try_box_take<FfiHu>(h) else { return 0 }
+    let v = if w.hu.video_started { 1 } else { 0 }
+    let _ = std.hot.box_put<FfiHu>(h, move w)
+    v
+}

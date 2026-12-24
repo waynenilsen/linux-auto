@@ -8,5 +8,11 @@
 *.obj
 /linux-auto
 /linux_auto
+/lib/
+/build/
+/linux-auto.pc
 certs/*.pem
 certs/*.key
+examples/ffi_c/demo
+examples/ffi_rust/demo
+examples/ffi_rust/target

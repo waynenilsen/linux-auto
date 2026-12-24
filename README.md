@@ -18,6 +18,8 @@ From this directory:
 blood check
 blood test
 blood build -o linux-auto
+make lib          # liblinux_auto.so, liblinux_auto.a, C ABI header
+make test-ffi     # C (and Rust, if rustc is present) embedder tests
 ```
 
 Blood 0.0.21 is pre-alpha. Its TLS stack speaks TLS 1.3 and has no client certificates. Android Auto needs TLS 1.2 mutual TLS in memory buffers, so this project uses a small OpenSSL shim (`native/aap_tls.c`) for the handshake and for per-frame encrypt and decrypt. That shim is unaudited, the same caveat Blood already gives for its own TLS.
@@ -190,10 +192,81 @@ The loopback starts the phone and the built-in head-unit simulator on a local TC
 
 `--backend x11` instead writes `01-xfce-second-monitor.png`, `02-h264-decoded.png`, `03-touch-before.png`, and `04-touch-after.png`.
 
+## Embedding via C / C++ / Rust FFI
+
+`linux-auto` builds as a C ABI library. C, C++, and Rust (`extern "C"` / bindgen) programs can drive AAP framing, TLS, a phone session, and a head-unit simulator without the CLI.
+
+```sh
+make lib
+```
+
+That writes:
+
+- `include/linux_auto.h` — C99/C11 header (`extern "C"`, opaque handles, `la_error_t`)
+- `lib/liblinux_auto.so` — shared library
+- `lib/liblinux_auto.a` — static archive (link OpenSSL, X11, and Bluetooth yourself; see pkg-config)
+
+```sh
+cc -std=c11 -Iinclude examples/ffi_c/main.c -Llib -llinux_auto -o /tmp/la-c
+LD_LIBRARY_PATH=$PWD/lib /tmp/la-c
+
+# pkg-config (after `make install PREFIX=/usr/local`)
+cc -std=c11 examples/ffi_c/main.c $(pkg-config --cflags --libs linux-auto) -o /tmp/la-c
+```
+
+Install layout:
+
+```sh
+make install PREFIX=/usr/local
+pkg-config --cflags --libs linux-auto
+pkg-config --static --libs linux-auto
+```
+
+Opaque handles (`la_config_t *`, `la_session_t *`, `la_hu_t *`, `la_tls_t *`, `la_codec_t *`) are owned by the caller. Destroy them with the matching `la_*_destroy` / `la_tls_close`. Heap buffers returned in `la_buffer_t` are freed with `la_free_buffer`. Errors are integer codes; `la_last_error()` is thread-local and `la_error_string(code)` is a static string — do not parse it.
+
+A session is a feed-bytes / take-out state machine. Plug in TCP, USB AOA, RFCOMM, or your own transport, or bind a non-blocking fd with `la_session_set_fd` and call `la_session_step`. Custom frontends register `on_video_config`, `on_touch_event`, and `on_state_change`, and push encoded video with `la_session_push_h264_frame`.
+
+C:
+
+```c
+#include "linux_auto.h"
+
+la_config_t *cfg = la_config_default();
+la_session_t *s = la_session_create(cfg);
+la_session_feed_bytes(s, incoming, incoming_len);
+la_buffer_t out = {0};
+la_session_take_out(s, &out);
+la_session_push_h264_frame(s, ts_us, nal, nal_len);
+la_free_buffer(&out);
+la_session_destroy(s);
+la_config_destroy(cfg);
+```
+
+C, C++, and Rust examples live in `examples/ffi_c/`, `examples/ffi_cpp/`, and `examples/ffi_rust/`.
+
+Rust (`examples/ffi_rust/main.rs`):
+
+```rust
+#[link(name = "linux_auto")]
+extern "C" {
+    fn la_version() -> *const std::ffi::c_char;
+    fn la_session_create(cfg: *const la_config_t) -> *mut la_session_t;
+    fn la_session_push_h264_frame(
+        s: *mut la_session_t,
+        ts_us: u64,
+        nal: *const u8,
+        nal_len: usize,
+    ) -> i32;
+}
+```
+
+A session handle is not safe for concurrent use. Distinct handles may run on different threads. Threads you create yourself should call `la_thread_enter` / `la_thread_leave`. See `include/linux_auto.h` for the full contract.
+
 ## Tests
 
 ```sh
 blood test --timeout 90
+make test-ffi
 ```
 
 Covered paths: AAP framing and fragmentation, protobuf discovery and touch reports, TLS handshake with the mock head unit, service discovery and channel open, touch-to-monitor mapping, Wayland DPI/scale mapping, backend selection (`auto`/`wayland`/`x11`), gesture classification, WPP frames, wired one-frame loopback, wireless bootstrap, TCP H.264 loopback, the XFCE capture plus touch path, the headless Wayland session plus H.264 plus touch path, and runtime certificate import/status/clear (including mismatched keys, corrupted PEM, expired certs, `0600` key permissions, and an AAP mutual-TLS loopback with an imported identity).

@@ -1,0 +1,102 @@
+# Build the linux-auto CLI, the C ABI libraries, examples, and the FFI test.
+# Blood 0.0.21 refuses `--emit staticlib` when package.blood lists -l flags, so
+# the static archive is produced from a libs-free copy of the manifest.
+
+PREFIX ?= /usr/local
+VERSION ?= 0.1.0
+BLOOD ?= blood
+CC ?= cc
+CXX ?= c++
+RUSTC ?= rustc
+
+LIBDIR := lib
+INCDIR := include
+BUILDDIR := build
+
+SO := $(LIBDIR)/liblinux_auto.so
+A := $(LIBDIR)/liblinux_auto.a
+PC := linux-auto.pc
+CLI := linux-auto
+C_TEST := $(BUILDDIR)/test_linux_auto
+C_EXAMPLE := $(BUILDDIR)/ffi_c_example
+CXX_EXAMPLE := $(BUILDDIR)/ffi_cpp_example
+RUST_EXAMPLE := $(BUILDDIR)/ffi_rust_example
+
+LDFLAGS_PRIVATE := -lssl -lcrypto -lX11 -lXtst -lbluetooth -ldl -lpthread -lm
+
+.PHONY: all cli lib pc examples test test-ffi test-blood check lint clean install
+
+all: cli lib pc
+
+cli: $(CLI)
+
+$(CLI):
+	$(BLOOD) build -o $(CLI)
+
+lib: $(SO) $(A)
+
+$(SO): include/linux_auto.h native/linux_auto_ffi.c ffi.blood ffi_codec.blood ffi_session.blood ffi_transport.blood package.blood
+	mkdir -p $(LIBDIR) $(BUILDDIR)
+	$(BLOOD) build linux-auto --emit cdylib --rt-prefix la --emit-header $(BUILDDIR)/blood_exports.h -o $(SO)
+
+$(A): include/linux_auto.h native/linux_auto_ffi.c ffi.blood ffi_codec.blood ffi_session.blood ffi_transport.blood package.blood
+	mkdir -p $(LIBDIR) $(BUILDDIR)
+	cp package.blood $(BUILDDIR)/package.blood.with-libs
+	python3 -c "import pathlib; p=pathlib.Path('package.blood'); t=p.read_text(); s=t.find('libs: ['); e=t.find(']', s); p.write_text(t[:s]+'libs: []'+t[e+1:] if s>=0 and e>s else t)"
+	$(BLOOD) build linux-auto --emit staticlib --rt-prefix la -o $(A); status=$$?; \
+	  mv $(BUILDDIR)/package.blood.with-libs package.blood; \
+	  exit $$status
+
+pc: $(PC)
+
+$(PC): linux-auto.pc.in
+	sed -e 's|@PREFIX@|$(PREFIX)|g' -e 's|@VERSION@|$(VERSION)|g' linux-auto.pc.in > $(PC)
+
+examples: $(C_EXAMPLE) $(CXX_EXAMPLE) $(RUST_EXAMPLE)
+
+$(C_EXAMPLE): examples/ffi_c/main.c $(SO) include/linux_auto.h
+	mkdir -p $(BUILDDIR)
+	$(CC) -std=c11 -Wall -Wextra -I$(INCDIR) examples/ffi_c/main.c -L$(LIBDIR) -llinux_auto -o $@
+
+$(CXX_EXAMPLE): examples/ffi_cpp/main.cpp $(SO) include/linux_auto.h
+	mkdir -p $(BUILDDIR)
+	$(CXX) -std=c++11 -Wall -Wextra -I$(INCDIR) examples/ffi_cpp/main.cpp -L$(LIBDIR) -llinux_auto -o $@
+
+$(RUST_EXAMPLE): examples/ffi_rust/main.rs $(SO)
+	mkdir -p $(BUILDDIR)
+	if command -v $(RUSTC) >/dev/null 2>&1; then \
+	  $(RUSTC) examples/ffi_rust/main.rs -o $@ -L $(LIBDIR) -llinux_auto -C link-arg=-Wl,-rpath,$(CURDIR)/$(LIBDIR); \
+	else \
+	  echo "rustc not found; skipping Rust example"; \
+	fi
+
+$(C_TEST): tests/ffi/test_linux_auto.c $(SO) include/linux_auto.h
+	mkdir -p $(BUILDDIR)
+	$(CC) -std=c11 -Wall -Wextra -I$(INCDIR) tests/ffi/test_linux_auto.c -L$(LIBDIR) -llinux_auto -o $@
+
+check:
+	$(BLOOD) check
+
+lint:
+	$(BLOOD) lint
+
+test-blood:
+	$(BLOOD) test --timeout 90
+
+test-ffi: $(C_TEST) $(C_EXAMPLE) $(CXX_EXAMPLE) $(RUST_EXAMPLE)
+	LD_LIBRARY_PATH=$(CURDIR)/$(LIBDIR):$$LD_LIBRARY_PATH ./$(C_TEST)
+	LD_LIBRARY_PATH=$(CURDIR)/$(LIBDIR):$$LD_LIBRARY_PATH ./$(C_EXAMPLE)
+	LD_LIBRARY_PATH=$(CURDIR)/$(LIBDIR):$$LD_LIBRARY_PATH ./$(CXX_EXAMPLE)
+	if [ -x $(RUST_EXAMPLE) ]; then LD_LIBRARY_PATH=$(CURDIR)/$(LIBDIR):$$LD_LIBRARY_PATH ./$(RUST_EXAMPLE); fi
+
+test: test-blood test-ffi
+
+install: lib pc
+	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/lib/pkgconfig
+	install -m 644 $(SO) $(DESTDIR)$(PREFIX)/lib/
+	install -m 644 $(A) $(DESTDIR)$(PREFIX)/lib/
+	install -m 644 include/linux_auto.h $(DESTDIR)$(PREFIX)/include/
+	sed -e 's|@PREFIX@|$(PREFIX)|g' -e 's|@VERSION@|$(VERSION)|g' linux-auto.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/linux-auto.pc
+
+clean:
+	rm -rf $(LIBDIR) $(BUILDDIR) $(CLI) $(PC) examples/ffi_c/demo examples/ffi_rust/demo examples/ffi_rust/target
