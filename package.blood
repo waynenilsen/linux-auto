@@ -40,9 +40,18 @@ Package {
             "aoa_close",
             "aoa_udc_present",
             "aoa_accessory_present",
+            "la_*",
+            "la__*",
         ]
         linux: Link {
-            c_sources: ["native/aap_tls.c", "native/x11_input.c", "native/linux_io.c", "native/usb_aoa.c", "native/proc.c"]
+            c_sources: [
+                "native/aap_tls.c",
+                "native/x11_input.c",
+                "native/linux_io.c",
+                "native/usb_aoa.c",
+                "native/proc.c",
+                "native/linux_auto_ffi.c",
+            ]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
             libs: ["ssl", "crypto", "X11", "Xtst", "bluetooth"]
         }

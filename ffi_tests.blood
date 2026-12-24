@@ -1,0 +1,50 @@
+namespace linux_auto.ffi_tests
+
+test "ffi version and error strings" {
+    provide { linux_auto.ffi.Heap } {
+        assert linux_auto.ffi.la_abi_version() == 1
+        let v = linux_auto.ffi.la_version()
+        let text = v.to_str() ?? ""
+        assert text.len() > 0
+        let ok = linux_auto.ffi.la_error_string(linux_auto.ffi.OK)
+        assert (ok.to_str() ?? "") == "ok"
+        let bad = linux_auto.ffi.la_error_string(linux_auto.ffi.ERR_HANDLE)
+        assert (bad.to_str() ?? "").len() > 0
+    }
+}
+
+test "ffi aap frame round trip" {
+    provide { linux_auto.ffi.Heap } {
+        let body: [u8; 4] = [0, 1, 0, 6]
+        let buf = linux_auto.ffi.LaBuffer { data: 0, len: 0 }
+        let rc = linux_auto.ffi.la_aap_encode_message(0, false, linux_auto.ids.VERSION_REQUEST, body, mut buf)
+        assert rc == 0
+        assert buf.len >= 6
+        assert buf.data != 0
+
+        let codec = linux_auto.ffi.la_codec_create()
+        assert codec != 0
+        linux_auto.ffi.la_codec_destroy(codec)
+        linux_auto.ffi.la_free_buffer(mut buf)
+        assert buf.data == 0
+    }
+}
+
+test "ffi config lifecycle" {
+    provide { linux_auto.ffi.Heap } {
+        let cfg = linux_auto.ffi.la_config_default()
+        assert cfg != 0
+        assert linux_auto.ffi.la_config_set_size(cfg, 800, 480) == 0
+        assert linux_auto.ffi.la_config_set_dpi(cfg, 160) == 0
+        linux_auto.ffi.la_config_destroy(cfg)
+    }
+}
+
+test "ffi proto touch encode" {
+    provide { linux_auto.ffi.Heap } {
+        let buf = linux_auto.ffi.LaBuffer { data: 0, len: 0 }
+        assert linux_auto.ffi.la_proto_encode_touch(100, 40, linux_auto.ids.ACTION_DOWN, mut buf) == 0
+        assert buf.len > 0
+        linux_auto.ffi.la_free_buffer(mut buf)
+    }
+}

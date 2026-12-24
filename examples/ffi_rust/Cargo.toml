@@ -1,0 +1,12 @@
+[package]
+name = "linux-auto-ffi-example"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "linux-auto-ffi-example"
+path = "main.rs"
+
+[profile.dev]
+# Linked against liblinux_auto.so via rustc-link-search from the Makefile.

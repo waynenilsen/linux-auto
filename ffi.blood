@@ -1,0 +1,330 @@
+namespace linux_auto.ffi
+
+pub shareable extern service Heap {
+    fn la__set_error(code: i32) = "la__set_error"
+    fn la__get_error() -> i32 = "la__get_error"
+    fn la__memdup(src: [u8]) -> u64 = "la__memdup"
+    fn la__mem_free(p: u64) = "la__mem_free"
+    fn la__cb_video(cb: u64, user: u64, w: u32, h: u32, dpi: u32, fps: u32) = "la__cb_video"
+    fn la__cb_touch(cb: u64, user: u64, action: u32, x: u32, y: u32) = "la__cb_touch"
+    fn la__cb_key(cb: u64, user: u64, keycode: u32, down: u8) = "la__cb_key"
+    fn la__cb_state(cb: u64, user: u64, old_state: i32, new_state: i32) = "la__cb_state"
+}
+
+pub const ABI: u32 = 1
+pub const VERSION: str = "0.1.0"
+
+pub const OK: i32 = 0
+pub const ERR_INVALID_ARG: i32 = 1
+pub const ERR_HANDLE: i32 = 2
+pub const ERR_NOMEM: i32 = 3
+pub const ERR_PROTO: i32 = 4
+pub const ERR_TLS: i32 = 5
+pub const ERR_AUTH: i32 = 6
+pub const ERR_IO: i32 = 7
+pub const ERR_STATE: i32 = 8
+pub const ERR_CLOSED: i32 = 9
+pub const ERR_USB: i32 = 10
+pub const ERR_WIFI: i32 = 11
+pub const ERR_OVERFLOW: i32 = 12
+pub const ERR_SHORT: i32 = 13
+pub const ERR_INTERNAL: i32 = 14
+pub const ERR_AGAIN: i32 = 15
+
+@repr(C) @derive(Copy)
+pub struct LaBuffer {
+    pub data: u64
+    pub len: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct LaCallbacks {
+    pub user: u64
+    pub on_video_config: u64
+    pub on_touch_event: u64
+    pub on_key_event: u64
+    pub on_state_change: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct LaSessionInfo {
+    pub state: i32
+    pub width: u32
+    pub height: u32
+    pub dpi: u32
+    pub fps: u32
+    pub video_ch: u8
+    pub input_ch: u8
+    pub sensor_ch: u8
+    pub audio_ch: u8
+    pub video_started: u8
+    pub can_send_video: u8
+    pub frames_sent: u32
+    pub touch_count: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct LaMessage {
+    pub channel: u8
+    pub flags: u8
+    pub id: u16
+    pub pad: u32
+    pub body: u64
+    pub body_len: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct LaTouchEvent {
+    pub action: u32
+    pub x: u32
+    pub y: u32
+    pub has_touch: u8
+    pub pad0: u8
+    pub pad1: u8
+    pub pad2: u8
+}
+
+pub struct FfiConfig {
+    pub width: u32
+    pub height: u32
+    pub dpi: u32
+    pub fps: u32
+    pub port: u16
+    pub display: bool
+    pub cert: Vec<u8>
+    pub key: Vec<u8>
+    pub cert_dir: str
+    pub label: str
+    pub device_name: str
+    pub host: str
+    pub bt_addr: str
+    pub bt_channel: i32
+}
+
+pub fn FfiConfig.defaults() -> FfiConfig {
+    FfiConfig {
+        width: 1280,
+        height: 720,
+        dpi: 160,
+        fps: 30,
+        port: 5277,
+        display: false,
+        cert: [],
+        key: [],
+        cert_dir: "/tmp/linux-auto-certs",
+        label: "linux-auto",
+        device_name: "Linux Auto",
+        host: "127.0.0.1",
+        bt_addr: "",
+        bt_channel: 1,
+    }
+}
+
+pub fn ok() -> i32 needs { Heap } {
+    Heap.la__set_error(OK)
+    OK
+}
+
+pub fn err(code: i32) -> i32 needs { Heap } {
+    Heap.la__set_error(code)
+    code
+}
+
+pub fn cstr_to_str(s: Option<std.ffi.CStr>) -> str {
+    match s {
+        .Some(c) => c.to_str() ?? "",
+        .None => "",
+    }
+}
+
+pub fn fill_buf(mut out: LaBuffer, bytes: [u8]) -> i32 needs { Heap } {
+    if bytes.len() == 0 {
+        out.data = 0
+        out.len = 0
+        return ok()
+    }
+    let p = Heap.la__memdup(bytes)
+    if p == 0 { return err(ERR_NOMEM) }
+    out.data = p
+    out.len = bytes.len()
+    ok()
+}
+
+pub fn take_cfg(h: u64) -> Option<FfiConfig> {
+    if h == 0 { return .None }
+    std.hot.try_box_take<FfiConfig>(h)
+}
+
+pub fn put_cfg(h: u64, move c: FfiConfig) {
+    let _ = std.hot.box_put<FfiConfig>(h, move c)
+}
+
+@export("la_version")
+pub fn la_version() -> std.ffi.CStr {
+    c"0.1.0"
+}
+
+@export("la_abi_version")
+pub fn la_abi_version() -> u32 { ABI }
+
+@export("la_last_error")
+pub fn la_last_error() -> i32 needs { Heap } {
+    Heap.la__get_error()
+}
+
+@export("la_error_string")
+pub fn la_error_string(code: i32) -> std.ffi.CStr {
+    if code == OK { return c"ok" }
+    if code == ERR_INVALID_ARG { return c"invalid argument" }
+    if code == ERR_HANDLE { return c"invalid handle" }
+    if code == ERR_NOMEM { return c"out of memory" }
+    if code == ERR_PROTO { return c"protocol error" }
+    if code == ERR_TLS { return c"tls error" }
+    if code == ERR_AUTH { return c"auth failed" }
+    if code == ERR_IO { return c"i/o error" }
+    if code == ERR_STATE { return c"invalid state" }
+    if code == ERR_CLOSED { return c"closed" }
+    if code == ERR_USB { return c"usb error" }
+    if code == ERR_WIFI { return c"wifi error" }
+    if code == ERR_OVERFLOW { return c"overflow" }
+    if code == ERR_SHORT { return c"short buffer" }
+    if code == ERR_INTERNAL { return c"internal error" }
+    if code == ERR_AGAIN { return c"try again" }
+    c"unknown error"
+}
+
+@export("la_free_buffer")
+pub fn la_free_buffer(mut buf: LaBuffer) needs { Heap } {
+    if buf.data != 0 { Heap.la__mem_free(buf.data) }
+    buf.data = 0
+    buf.len = 0
+}
+
+@export("la_free")
+pub fn la_free(p: u64) needs { Heap } {
+    Heap.la__mem_free(p)
+}
+
+@export("la_config_default")
+pub fn la_config_default() -> u64 needs { Heap } {
+    let c = FfiConfig.defaults()
+    let h = std.hot.box_new_shared<FfiConfig>(move c)
+    if h == 0 { Heap.la__set_error(ERR_NOMEM) } else { Heap.la__set_error(OK) }
+    h
+}
+
+@export("la_config_destroy")
+pub fn la_config_destroy(h: u64) {
+    if h == 0 { return }
+    let _ = std.hot.try_box_into_inner<FfiConfig>(h)
+}
+
+@export("la_config_set_size")
+pub fn la_config_set_size(h: u64, width: u32, height: u32) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.width = width
+    c.height = height
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_dpi")
+pub fn la_config_set_dpi(h: u64, dpi: u32) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.dpi = dpi
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_fps")
+pub fn la_config_set_fps(h: u64, fps: u32) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.fps = fps
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_port")
+pub fn la_config_set_port(h: u64, port: u16) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.port = port
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_display")
+pub fn la_config_set_display(h: u64, on: bool) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.display = on
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_cert_dir")
+pub fn la_config_set_cert_dir(h: u64, dir: Option<std.ffi.CStr>) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    let text = cstr_to_str(dir)
+    if text.is_empty() {
+        put_cfg(h, move c)
+        return err(ERR_INVALID_ARG)
+    }
+    c.cert_dir = text
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_cert_pem")
+pub fn la_config_set_cert_pem(h: u64, pem: [u8]) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.cert = pem.to_vec()
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_key_pem")
+pub fn la_config_set_key_pem(h: u64, pem: [u8]) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.key = pem.to_vec()
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_device_name")
+pub fn la_config_set_device_name(h: u64, name: Option<std.ffi.CStr>) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.device_name = cstr_to_str(name)
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_label")
+pub fn la_config_set_label(h: u64, label: Option<std.ffi.CStr>) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.label = cstr_to_str(label)
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_host")
+pub fn la_config_set_host(h: u64, host: Option<std.ffi.CStr>) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.host = cstr_to_str(host)
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_bt_addr")
+pub fn la_config_set_bt_addr(h: u64, addr: Option<std.ffi.CStr>) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.bt_addr = cstr_to_str(addr)
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_bt_channel")
+pub fn la_config_set_bt_channel(h: u64, channel: i32) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.bt_channel = channel
+    put_cfg(h, move c)
+    ok()
+}
