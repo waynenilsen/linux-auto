@@ -19,6 +19,7 @@
 typedef struct {
     pid_t pid;
     int out_fd;
+    int in_fd;
     int used;
 } ProcSlot;
 
@@ -53,7 +54,7 @@ static int set_nonblock(int fd) {
     return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
-// capture: 0 none, 1 stdout pipe.
+// capture: 0 none, 1 stdout pipe, 2 stdin+stdout pipes (filters such as ffmpeg AAC).
 // Returns slot id, or -1.
 int proc_spawn(const uint8_t *argv, size_t argv_len, const uint8_t *env, size_t env_len, int capture) {
     int slot = -1;
@@ -75,9 +76,19 @@ int proc_spawn(const uint8_t *argv, size_t argv_len, const uint8_t *env, size_t 
         }
     }
 
-    int pipefd[2] = {-1, -1};
+    int outpipe[2] = {-1, -1};
+    int inpipe[2] = {-1, -1};
     if (capture) {
-        if (pipe(pipefd) != 0) {
+        if (pipe(outpipe) != 0) {
+            free_list(args, argc);
+            if (env_len > 0) free_list(envs, envc);
+            return -1;
+        }
+    }
+    if (capture == 2) {
+        if (pipe(inpipe) != 0) {
+            close(outpipe[0]);
+            close(outpipe[1]);
             free_list(args, argc);
             if (env_len > 0) free_list(envs, envc);
             return -1;
@@ -86,7 +97,8 @@ int proc_spawn(const uint8_t *argv, size_t argv_len, const uint8_t *env, size_t 
 
     pid_t pid = fork();
     if (pid < 0) {
-        if (capture) { close(pipefd[0]); close(pipefd[1]); }
+        if (capture) { close(outpipe[0]); close(outpipe[1]); }
+        if (capture == 2) { close(inpipe[0]); close(inpipe[1]); }
         free_list(args, argc);
         if (env_len > 0) free_list(envs, envc);
         return -1;
@@ -94,13 +106,18 @@ int proc_spawn(const uint8_t *argv, size_t argv_len, const uint8_t *env, size_t 
     if (pid == 0) {
         setsid();
         if (capture) {
-            close(pipefd[0]);
-            dup2(pipefd[1], STDOUT_FILENO);
-            close(pipefd[1]);
+            close(outpipe[0]);
+            dup2(outpipe[1], STDOUT_FILENO);
+            close(outpipe[1]);
+        }
+        if (capture == 2) {
+            close(inpipe[1]);
+            dup2(inpipe[0], STDIN_FILENO);
+            close(inpipe[0]);
         }
         int nullfd = open("/dev/null", O_RDWR);
         if (nullfd >= 0) {
-            dup2(nullfd, STDIN_FILENO);
+            if (capture != 2) dup2(nullfd, STDIN_FILENO);
             if (!capture) dup2(nullfd, STDOUT_FILENO);
             dup2(nullfd, STDERR_FILENO);
             if (nullfd > 2) close(nullfd);
@@ -113,13 +130,29 @@ int proc_spawn(const uint8_t *argv, size_t argv_len, const uint8_t *env, size_t 
     free_list(args, argc);
     if (env_len > 0) free_list(envs, envc);
     if (capture) {
-        close(pipefd[1]);
-        set_nonblock(pipefd[0]);
+        close(outpipe[1]);
+        set_nonblock(outpipe[0]);
+    }
+    if (capture == 2) {
+        close(inpipe[0]);
+        set_nonblock(inpipe[1]);
     }
     slots[slot].pid = pid;
-    slots[slot].out_fd = capture ? pipefd[0] : -1;
+    slots[slot].out_fd = capture ? outpipe[0] : -1;
+    slots[slot].in_fd = capture == 2 ? inpipe[1] : -1;
     slots[slot].used = 1;
     return slot;
+}
+
+// Bytes written, 0 on empty, -1 error, -2 would-block / no stdin.
+int proc_write(int slot, const uint8_t *buf, size_t cap) {
+    if (slot < 0 || slot >= PROC_SLOTS || !slots[slot].used) return -1;
+    if (slots[slot].in_fd < 0 || cap == 0 || !buf) return -2;
+    ssize_t n = write(slots[slot].in_fd, buf, cap);
+    if (n > 0) return (int)n;
+    if (n == 0) return 0;
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return -2;
+    return -1;
 }
 
 // Bytes read, 0 on EOF, -1 error, -2 would-block / no stdout.
@@ -158,8 +191,10 @@ void proc_stop(int slot) {
         waitpid(pid, NULL, WNOHANG);
     }
     if (slots[slot].out_fd >= 0) close(slots[slot].out_fd);
+    if (slots[slot].in_fd >= 0) close(slots[slot].in_fd);
     slots[slot].pid = -1;
     slots[slot].out_fd = -1;
+    slots[slot].in_fd = -1;
     slots[slot].used = 0;
 }
 

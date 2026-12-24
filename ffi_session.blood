@@ -7,10 +7,16 @@ pub struct FfiSession {
     pub on_touch: u64
     pub on_key: u64
     pub on_state: u64
+    pub on_audio: u64
+    pub on_focus: u64
     pub last_state: u8
     pub last_touch: u32
     pub last_key: u32
+    pub last_focus: u32
     pub video_notified: bool
+    pub audio_notified: bool
+    pub aac: linux_auto.audio.AacEncoder
+    pub aac_on: bool
     pub has_link: bool
     pub link: linux_auto.link.Link
 }
@@ -70,6 +76,18 @@ priv fn drain_callbacks(mut s: FfiSession) needs { Heap } {
         Heap.la__cb_key(s.on_key, s.user, s.phone.keycode, if s.phone.key_down { 1 } else { 0 })
         s.last_key = s.phone.key_count
     }
+    if !s.audio_notified && s.phone.audio_ch != 0 {
+        Heap.la__cb_audio_config(
+            s.on_audio, s.user,
+            s.phone.audio_codec, s.phone.audio_rate, s.phone.audio_bits,
+            s.phone.audio_channels, linux_auto.ids.AUDIO_STREAM_MEDIA,
+        )
+        s.audio_notified = true
+    }
+    if s.phone.focus_events > s.last_focus {
+        Heap.la__cb_audio_focus(s.on_focus, s.user, s.phone.focus_state)
+        s.last_focus = s.phone.focus_events
+    }
 }
 
 priv fn map_session_err(code: u16) -> i32 {
@@ -110,6 +128,8 @@ pub fn la_session_create(cfg: u64) -> u64 {
             snapshot.cert_mode = c.cert_mode.clone()
             snapshot.allow_expired = c.allow_expired
             snapshot.backend = c.backend
+            snapshot.audio_backend = c.audio_backend
+            snapshot.audio_codec = c.audio_codec
             snapshot.label = c.label.clone()
             snapshot.device_name = c.device_name.clone()
             put_cfg(cfg, move c)
@@ -124,6 +144,8 @@ pub fn la_session_create(cfg: u64) -> u64 {
         }
         phone.label = snapshot.label.clone()
         phone.device_name = snapshot.device_name.clone()
+        phone.codec_pref = snapshot.audio_codec
+        phone.aac_ok = linux_auto.audio.aac_encoder_available()
         let s = FfiSession {
             phone,
             user: 0,
@@ -131,10 +153,16 @@ pub fn la_session_create(cfg: u64) -> u64 {
             on_touch: 0,
             on_key: 0,
             on_state: 0,
+            on_audio: 0,
+            on_focus: 0,
             last_state: linux_auto.session.ST_VERSION,
             last_touch: 0,
             last_key: 0,
+            last_focus: 0,
             video_notified: false,
+            audio_notified: false,
+            aac: linux_auto.audio.AacEncoder.idle(),
+            aac_on: false,
             has_link: false,
             link: linux_auto.link.Link.fd(-1, false),
         }
@@ -150,6 +178,7 @@ pub fn la_session_destroy(h: u64) {
     provide { linux_auto.tls.Native, std.sys.Host, linux_auto.native.Io } {
         match std.hot.try_box_into_inner<FfiSession>(h) {
             .Some(s) => {
+                if s.aac_on { linux_auto.audio.AacEncoder.stop(s.aac) }
                 if s.has_link { linux_auto.link.Link.close(mut s.link) }
                 linux_auto.session.Phone.close(s.phone)
             },
@@ -167,6 +196,8 @@ pub fn la_session_set_callbacks(h: u64, cb: LaCallbacks) -> i32 needs { Heap } {
     s.on_touch = cb.on_touch_event
     s.on_key = cb.on_key_event
     s.on_state = cb.on_state_change
+    s.on_audio = cb.on_audio_config
+    s.on_focus = cb.on_audio_focus
     let _ = std.hot.box_put<FfiSession>(h, move s)
     ok()
 }
@@ -243,11 +274,73 @@ pub fn la_session_push_codec_config(h: u64, data: [u8]) -> i32 {
 
 @export("la_session_push_audio")
 pub fn la_session_push_audio(h: u64, ts_us: u64, pcm: [u8]) -> i32 {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, Heap } {
+        if h == 0 { return err(ERR_HANDLE) }
+        let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return err(ERR_HANDLE) }
+        if s.phone.audio_codec == linux_auto.ids.CODEC_AAC_LC {
+            if !s.aac_on {
+                s.aac = linux_auto.audio.AacEncoder.start(s.phone.audio_rate, s.phone.audio_channels, linux_auto.child.base_env())
+                s.aac_on = s.aac.live
+            }
+            if s.aac_on {
+                let aac = linux_auto.audio.AacEncoder.push(mut s.aac, pcm)
+                if aac.len() == 0 {
+                    let _ = std.hot.box_put<FfiSession>(h, move s)
+                    return ok()
+                }
+                try {
+                    linux_auto.session.Phone.send_audio(mut s.phone, ts_us, aac.view_of())?
+                } catch {
+                    linux_auto.session.Error { code } => {
+                        let mapped = map_session_err(code)
+                        let _ = std.hot.box_put<FfiSession>(h, move s)
+                        return err(mapped)
+                    },
+                }
+                let _ = std.hot.box_put<FfiSession>(h, move s)
+                return ok()
+            }
+        }
+        try {
+            linux_auto.session.Phone.send_audio(mut s.phone, ts_us, pcm)?
+        } catch {
+            linux_auto.session.Error { code } => {
+                let mapped = map_session_err(code)
+                let _ = std.hot.box_put<FfiSession>(h, move s)
+                return err(mapped)
+            },
+        }
+        let _ = std.hot.box_put<FfiSession>(h, move s)
+        ok()
+    }
+}
+
+@export("la_session_push_audio_frame")
+pub fn la_session_push_audio_frame(h: u64, ts_us: u64, data: [u8]) -> i32 {
     provide { linux_auto.tls.Native, Heap } {
         if h == 0 { return err(ERR_HANDLE) }
         let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return err(ERR_HANDLE) }
         try {
-            linux_auto.session.Phone.send_audio(mut s.phone, ts_us, pcm)?
+            linux_auto.session.Phone.send_audio(mut s.phone, ts_us, data)?
+        } catch {
+            linux_auto.session.Error { code } => {
+                let mapped = map_session_err(code)
+                let _ = std.hot.box_put<FfiSession>(h, move s)
+                return err(mapped)
+            },
+        }
+        let _ = std.hot.box_put<FfiSession>(h, move s)
+        ok()
+    }
+}
+
+@export("la_session_request_audio_focus")
+pub fn la_session_request_audio_focus(h: u64, focus_type: i32) -> i32 {
+    provide { linux_auto.tls.Native, Heap } {
+        if h == 0 { return err(ERR_HANDLE) }
+        let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return err(ERR_HANDLE) }
+        try {
+            linux_auto.session.Phone.request_audio_focus(mut s.phone, focus_type)?
         } catch {
             linux_auto.session.Error { code } => {
                 let mapped = map_session_err(code)

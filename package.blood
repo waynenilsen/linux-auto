@@ -47,6 +47,7 @@ Package {
             "rfcomm_connect",
             "proc_spawn",
             "proc_read",
+            "proc_write",
             "proc_stop",
             "proc_alive",
             "linux_socketpair",

@@ -215,6 +215,128 @@ test "wpp frames and wireless bootstrap messages" {
     assert out.len() > 0
 }
 
+test "audio backend and capture args never pin the default mic" {
+    assert linux_auto.audio.parse("pipewire") is .Pipewire
+    assert linux_auto.audio.parse("pulse") is .Pulse
+    assert linux_auto.audio.parse("none") is .None
+    assert linux_auto.audio.parse("auto") is .Auto
+    assert linux_auto.audio.parse("") is .Auto
+    assert linux_auto.audio.Choice.name(.Pipewire) == "pipewire"
+    assert linux_auto.audio.parse_codec("aac") is .Aac
+    assert linux_auto.audio.parse_codec("pcm") is .Pcm
+    assert linux_auto.audio.parse_codec("auto") is .Auto
+    assert linux_auto.audio.CodecPref.to_id(.Pcm) == linux_auto.ids.CODEC_PCM
+    assert linux_auto.audio.CodecPref.to_id(.Aac) == linux_auto.ids.CODEC_AAC_LC
+    assert linux_auto.audio.chunk_bytes(48000, 2) == 3840
+    assert linux_auto.audio.chunk_bytes(16000, 1) == 640
+
+    let pulse = linux_auto.audio.pulse_capture_args(48000, 2, linux_auto.audio.MONITOR)
+    assert linux_auto.audio.args_select_monitor(pulse, linux_auto.audio.MONITOR)
+    assert !linux_auto.audio.args_omit_device(pulse)
+    let pw = linux_auto.audio.pw_cat_capture_args(48000, 2, linux_auto.audio.MONITOR)
+    assert linux_auto.audio.args_select_monitor(pw, linux_auto.audio.MONITOR)
+    assert !linux_auto.audio.args_omit_device(pw)
+    let rec = linux_auto.audio.pw_record_capture_args(16000, 1, linux_auto.audio.MONITOR)
+    assert linux_auto.audio.args_select_monitor(rec, linux_auto.audio.MONITOR)
+    let legacy: Vec<str> = ["--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=20"]
+    assert linux_auto.audio.args_omit_device(legacy)
+    let load = linux_auto.audio.pactl_load_args()
+    assert load[1] == "module-null-sink"
+    assert load[2].contains(linux_auto.audio.SINK_NAME)
+}
+
+test "aac audio specific config and adts framing" {
+    let stereo = linux_auto.audio.audio_specific_config(48000, 2)
+    assert stereo.len() == 2
+    assert stereo[0] == 0x11 && stereo[1] == 0x90
+    let mono = linux_auto.audio.audio_specific_config(16000, 1)
+    assert mono.len() == 2
+    assert mono[0] == 0x14 && mono[1] == 0x08
+    assert linux_auto.audio.sampling_index(44100) == 4
+
+    // ADTS header, 7 bytes, frame length 10, one dummy AAC byte after header+2 padding.
+    let adts: Vec<u8> = [0xff, 0xf1, 0x4c, 0x80, 0x08, 0x00, 0xfc, 0xaa, 0xbb, 0xcc]
+    // length field: 10 = 0x00A -> bytes: [3] low 2 bits, [4], [5] top 3
+    // Rebuild a correct 9-byte-payload-less frame of length 8 (7 header + 1 raw).
+    let frame: Vec<u8> = [0xff, 0xf1, 0x50, 0x40, 0x01, 0x00, 0xfc, 0x42]
+    // length = (b3 & 3)<<11 | b4<<3 | b5>>5 = 0 | 8 | 0 = 8 (7-byte header + 1 AU byte).
+    let into = std.bytes.Bytes.new()
+    let n = linux_auto.audio.strip_adts(frame.view_of(), mut into)
+    assert n == 8
+    assert into.len() == 1
+    assert into.view_of()[0] == 0x42
+    let _ = adts
+}
+
+test "service discovery parses pcm and aac-lc audio configs" {
+    let pcm = linux_auto.proto_aap.ServiceInfo {
+        id: 2, kind: .Audio, video: [],
+        audio: [linux_auto.proto_aap.AudioConfig { sample_rate: 48000, bits: 16, channels: 2, codec: linux_auto.ids.CODEC_PCM }],
+        audio_type: linux_auto.ids.AUDIO_STREAM_MEDIA, codec: linux_auto.ids.CODEC_PCM, touch: [], keys: [],
+    }
+    let aac = linux_auto.proto_aap.ServiceInfo {
+        id: 4, kind: .Audio, video: [],
+        audio: [linux_auto.proto_aap.AudioConfig { sample_rate: 48000, bits: 16, channels: 2, codec: linux_auto.ids.CODEC_AAC_LC }],
+        audio_type: linux_auto.ids.AUDIO_STREAM_MEDIA, codec: linux_auto.ids.CODEC_AAC_LC, touch: [], keys: [],
+    }
+    let guide = linux_auto.proto_aap.ServiceInfo {
+        id: 3, kind: .Audio, video: [],
+        audio: [linux_auto.proto_aap.AudioConfig { sample_rate: 16000, bits: 16, channels: 1, codec: linux_auto.ids.CODEC_PCM }],
+        audio_type: linux_auto.ids.AUDIO_STREAM_GUIDANCE, codec: linux_auto.ids.CODEC_PCM, touch: [], keys: [],
+    }
+    let wire = linux_auto.proto_aap.encode_discovery_response(linux_auto.proto_aap.DiscoveryResponse {
+        services: [pcm, aac, guide], display_name: "car", make: "linux-auto", model: "sim",
+    })
+    let resp = linux_auto.proto_aap.decode_discovery_response(wire.view_of())?
+    assert resp.services.len() == 3
+    assert resp.services[0].kind is .Audio
+    assert resp.services[0].codec == linux_auto.ids.CODEC_PCM
+    assert resp.services[0].audio.len() == 1
+    assert resp.services[0].audio[0].sample_rate == 48000
+    assert resp.services[0].audio[0].channels == 2
+    assert resp.services[1].codec == linux_auto.ids.CODEC_AAC_LC
+    assert resp.services[2].audio_type == linux_auto.ids.AUDIO_STREAM_GUIDANCE
+    assert resp.services[2].audio[0].sample_rate == 16000
+
+    let .Some(pcm_pick) = linux_auto.proto_aap.pick_audio(resp.services, linux_auto.ids.AUDIO_STREAM_MEDIA, linux_auto.ids.CODEC_PCM, true) else {
+        assert false
+        return
+    }
+    assert pcm_pick.codec == linux_auto.ids.CODEC_PCM
+    assert pcm_pick.channel == 2
+    let .Some(aac_pick) = linux_auto.proto_aap.pick_audio(resp.services, linux_auto.ids.AUDIO_STREAM_MEDIA, 0, true) else {
+        assert false
+        return
+    }
+    assert aac_pick.codec == linux_auto.ids.CODEC_AAC_LC
+    assert aac_pick.channel == 4
+    let .Some(fallback) = linux_auto.proto_aap.pick_audio(resp.services, linux_auto.ids.AUDIO_STREAM_MEDIA, linux_auto.ids.CODEC_AAC_LC, false) else {
+        assert false
+        return
+    }
+    assert fallback.codec == linux_auto.ids.CODEC_PCM
+    let .Some(g) = linux_auto.proto_aap.pick_audio(resp.services, linux_auto.ids.AUDIO_STREAM_GUIDANCE, 0, false) else {
+        assert false
+        return
+    }
+    assert g.sample_rate == 16000 && g.channels == 1
+}
+
+test "audio focus request and notification round trip" {
+    let req = linux_auto.proto_aap.encode_audio_focus_request(linux_auto.ids.AUDIO_FOCUS_GAIN)
+    let kind = linux_auto.proto_aap.decode_audio_focus_request(req.view_of())?
+    assert kind == linux_auto.ids.AUDIO_FOCUS_GAIN
+    let navi = linux_auto.proto_aap.encode_audio_focus_request(linux_auto.ids.AUDIO_FOCUS_GAIN_NAVI)
+    assert linux_auto.proto_aap.decode_audio_focus_request(navi.view_of())? == linux_auto.ids.AUDIO_FOCUS_GAIN_NAVI
+    let rel = linux_auto.proto_aap.encode_audio_focus_request(linux_auto.ids.AUDIO_FOCUS_RELEASE)
+    assert linux_auto.proto_aap.decode_audio_focus_request(rel.view_of())? == linux_auto.ids.AUDIO_FOCUS_RELEASE
+    let note = linux_auto.proto_aap.encode_audio_focus_notification(linux_auto.ids.AUDIO_FOCUS_STATE_GAIN)
+    assert linux_auto.proto_aap.decode_audio_focus_notification(note.view_of())? == linux_auto.ids.AUDIO_FOCUS_STATE_GAIN
+    assert linux_auto.ids.audio_focus_is_loss(linux_auto.ids.AUDIO_FOCUS_STATE_LOSS)
+    assert linux_auto.ids.audio_focus_reply_state(linux_auto.ids.AUDIO_FOCUS_RELEASE) == linux_auto.ids.AUDIO_FOCUS_STATE_LOSS
+    assert linux_auto.ids.audio_focus_reply_state(linux_auto.ids.AUDIO_FOCUS_GAIN) == linux_auto.ids.AUDIO_FOCUS_STATE_GAIN
+}
+
 test "version reply follows the head unit" {
     let a = linux_auto.ids.version_reply(1, 6)
     assert a.0 == 1 && a.1 == 7
@@ -251,6 +373,26 @@ test "tls handshake and phone head unit session" {
         assert phone.height == 720
         assert phone.video_started
         assert hu.video_started
+        assert phone.audio_ch == 2
+        assert phone.audio_codec == linux_auto.ids.CODEC_PCM
+        assert phone.audio_rate == 48000
+        assert phone.audio_channels == 2
+        let audio_steps: u32 = 0
+        while audio_steps < 20 && (!phone.audio_started || phone.focus_state == 0) {
+            let from_hu = linux_auto.headunit.HeadUnit.take_out(mut hu)
+            if from_hu.len() > 0 { linux_auto.session.Phone.on_bytes(mut phone, from_hu.view_of())? }
+            let from_phone = linux_auto.session.Phone.take_out(mut phone)
+            if from_phone.len() > 0 { linux_auto.headunit.HeadUnit.on_bytes(mut hu, from_phone.view_of())? }
+            audio_steps += 1
+        }
+        assert phone.audio_started
+        assert hu.audio_focus_reqs > 0
+        assert phone.focus_state == linux_auto.ids.AUDIO_FOCUS_STATE_GAIN
+        let pcm = linux_auto.audio.silence()
+        linux_auto.session.Phone.send_audio(mut phone, 1000, pcm.view_of())?
+        let audio_wire = linux_auto.session.Phone.take_out(mut phone)
+        linux_auto.headunit.HeadUnit.on_bytes(mut hu, audio_wire.view_of())?
+        assert hu.audio_chunks > 0
         linux_auto.headunit.HeadUnit.send_touch(mut hu, 100, 40, linux_auto.ids.ACTION_DOWN)?
         let touch_wire = linux_auto.headunit.HeadUnit.take_out(mut hu)
         linux_auto.session.Phone.on_bytes(mut phone, touch_wire.view_of())?
@@ -259,6 +401,45 @@ test "tls handshake and phone head unit session" {
         assert phone.touch_y == 40
         let mapped = linux_auto.mapping.touch_to_monitor(phone.touch_x, phone.touch_y, phone.touch_w, phone.touch_h, phone.width, phone.height)
         assert mapped.0 == 100 && mapped.1 == 40
+        linux_auto.session.Phone.close(phone)
+        linux_auto.headunit.HeadUnit.close(hu)
+    }
+}
+
+test "aac-lc negotiation sends codec config and audio focus" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-aac")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let phone_id = linux_auto.certs.generate(dir.path(), "phone")?
+        let hu_id = linux_auto.certs.generate(std.path.join(dir.path(), "hu"), "hu")?
+        let phone = linux_auto.session.Phone.open(phone_id.cert_pem.view_of(), phone_id.key_pem.view_of())?
+        phone.codec_pref = linux_auto.ids.CODEC_AAC_LC
+        phone.aac_ok = true
+        let hu = linux_auto.headunit.HeadUnit.open(hu_id.cert_pem.view_of(), hu_id.key_pem.view_of(), 1280, 720, 160)?
+        linux_auto.headunit.HeadUnit.begin(mut hu)?
+        let steps: u32 = 0
+        while steps < 50 {
+            let from_hu = linux_auto.headunit.HeadUnit.take_out(mut hu)
+            if from_hu.len() > 0 { linux_auto.session.Phone.on_bytes(mut phone, from_hu.view_of())? }
+            let from_phone = linux_auto.session.Phone.take_out(mut phone)
+            if from_phone.len() > 0 { linux_auto.headunit.HeadUnit.on_bytes(mut hu, from_phone.view_of())? }
+            steps += 1
+            if phone.audio_started && hu.audio_codec_configs > 0 && phone.focus_state != 0 { break }
+        }
+        assert phone.audio_ch == 4
+        assert phone.audio_codec == linux_auto.ids.CODEC_AAC_LC
+        assert phone.audio_codec_sent
+        assert hu.audio_setup_codec == linux_auto.ids.CODEC_AAC_LC
+        assert hu.audio_codec_configs > 0
+        assert hu.audio_focus_reqs > 0
+        assert phone.focus_state == linux_auto.ids.AUDIO_FOCUS_STATE_GAIN
+        linux_auto.session.Phone.request_audio_focus(mut phone, linux_auto.ids.AUDIO_FOCUS_RELEASE)?
+        let rel = linux_auto.session.Phone.take_out(mut phone)
+        linux_auto.headunit.HeadUnit.on_bytes(mut hu, rel.view_of())?
+        let note = linux_auto.headunit.HeadUnit.take_out(mut hu)
+        linux_auto.session.Phone.on_bytes(mut phone, note.view_of())?
+        assert phone.muted
+        assert phone.focus_state == linux_auto.ids.AUDIO_FOCUS_STATE_LOSS
         linux_auto.session.Phone.close(phone)
         linux_auto.headunit.HeadUnit.close(hu)
     }

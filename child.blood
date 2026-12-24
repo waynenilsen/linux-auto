@@ -49,16 +49,25 @@ pub fn set_env(environ: Vec<str>, key: str, value: str) -> Vec<str> {
     kept
 }
 
-pub fn spawn(program: str, args: Vec<str>, environ: Vec<str>, capture: bool) -> i32 needs { std.sys.Env, std.sys.Fs, linux_auto.native.Io } fails { Error } {
+fn spawn_mode(program: str, args: Vec<str>, environ: Vec<str>, mode: i32) -> i32 needs { std.sys.Env, std.sys.Fs, linux_auto.native.Io } fails { Error } {
     let resolved = resolve(program)
     let argv: Vec<str> = []
     argv.push(resolved)
     for a in args { argv.push(a.clone()) }
     let packed_args = pack(argv)
     let packed_env = pack(environ)
-    let slot = linux_auto.native.Io.proc_spawn(packed_args.view_of(), packed_env.view_of(), if capture { 1 } else { 0 })
+    let slot = linux_auto.native.Io.proc_spawn(packed_args.view_of(), packed_env.view_of(), mode)
     if slot < 0 { fail Error { code: 1 } }
     slot
+}
+
+pub fn spawn(program: str, args: Vec<str>, environ: Vec<str>, capture: bool) -> i32 needs { std.sys.Env, std.sys.Fs, linux_auto.native.Io } fails { Error } {
+    spawn_mode(program, args, environ, if capture { 1 } else { 0 })?
+}
+
+/// Spawn with stdin and stdout pipes (mode 2) for filter processes such as ffmpeg AAC.
+pub fn spawn_io(program: str, args: Vec<str>, environ: Vec<str>) -> i32 needs { std.sys.Env, std.sys.Fs, linux_auto.native.Io } fails { Error } {
+    spawn_mode(program, args, environ, 2)?
 }
 
 pub fn read_some(slot: i32, mut into: std.bytes.Bytes) -> u64 needs { linux_auto.native.Io } fails { Error } {
@@ -73,6 +82,14 @@ pub fn read_some(slot: i32, mut into: std.bytes.Bytes) -> u64 needs { linux_auto
 
 pub fn alive(slot: i32) -> bool needs { linux_auto.native.Io } {
     linux_auto.native.Io.proc_alive(slot) != 0
+}
+
+pub fn write_some(slot: i32, data: [u8]) -> u64 needs { linux_auto.native.Io } fails { Error } {
+    if data.len() == 0 { return 0 }
+    let n = linux_auto.native.Io.proc_write(slot, data)
+    if n == -2 { return 0 }
+    if n < 0 { fail Error { code: 3 } }
+    n.to_u64()
 }
 
 pub fn stop(slot: i32) needs { linux_auto.native.Io } {

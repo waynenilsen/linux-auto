@@ -41,3 +41,28 @@ void la__cb_state(uint64_t cb, uint64_t user, int32_t old_state, int32_t new_sta
     typedef void (*fn)(void *, int32_t, int32_t);
     if (cb) ((fn)(uintptr_t)cb)((void *)(uintptr_t)user, old_state, new_state);
 }
+
+void la__cb_audio_config(uint64_t cb, uint64_t user, int32_t codec, uint32_t rate,
+                         uint32_t bits, uint32_t ch, int32_t stream) {
+    typedef struct {
+        int32_t codec;
+        uint32_t sample_rate;
+        uint32_t bits;
+        uint32_t channels;
+        int32_t stream_type;
+    } la_audio_config_t;
+    typedef void (*fn)(void *, const la_audio_config_t *);
+    if (!cb) return;
+    la_audio_config_t cfg;
+    cfg.codec = codec;
+    cfg.sample_rate = rate;
+    cfg.bits = bits;
+    cfg.channels = ch;
+    cfg.stream_type = stream;
+    ((fn)(uintptr_t)cb)((void *)(uintptr_t)user, &cfg);
+}
+
+void la__cb_audio_focus(uint64_t cb, uint64_t user, int32_t state) {
+    typedef void (*fn)(void *, int32_t);
+    if (cb) ((fn)(uintptr_t)cb)((void *)(uintptr_t)user, state);
+}

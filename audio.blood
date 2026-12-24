@@ -5,23 +5,162 @@ pub struct Error {
     pub code: u16
 }
 
+/// CLI / FFI backend. `Auto` prefers PipeWire, then PulseAudio, else silence.
+@derive(Copy, Eq, Show)
+pub enum Choice {
+    Auto
+    Pipewire
+    Pulse
+    None
+}
+
+/// Resolved capture kind after probing the host.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Pipewire
+    Pulse
+    None
+}
+
+/// Preferred AAP audio codec. `Auto` picks AAC-LC when the head unit
+/// advertises it and an encoder is available, otherwise PCM.
+@derive(Copy, Eq, Show)
+pub enum CodecPref {
+    Auto
+    Pcm
+    Aac
+}
+
+/// PulseAudio / PipeWire-Pulse module and node names. Desktop apps route
+/// playback to this dedicated sink; we capture its **monitor**, never the mic.
+pub const SINK_NAME: str = "linux_auto_sink"
+pub const SINK_DESC: str = "Linux Auto"
+pub const MONITOR: str = "linux_auto_sink.monitor"
+
 /// 20 ms of 48 kHz stereo s16le silence. Head units expect a continuous media clock.
 pub const CHUNK: u64 = 3840
+pub const FRAME_MS: u64 = 20
 
 pub struct Source {
     pub slot: i32
     pub live: bool
     pub buf: std.bytes.Bytes
+    pub chunk: u64
+    pub backend: Kind
+    pub module_id: str
+    pub cleanup: str
+    pub env: Vec<str>
 }
 
-pub fn silence() -> Vec<u8> {
-    let b = std.bytes.Bytes.zeroed(CHUNK)
+pub struct AacEncoder {
+    pub slot: i32
+    pub live: bool
+    pub buf: std.bytes.Bytes
+}
+
+pub fn parse(text: str) -> Choice {
+    if text == "pipewire" || text == "pw" || text == "PipeWire" { return .Pipewire }
+    if text == "pulse" || text == "pulseaudio" || text == "Pulse" { return .Pulse }
+    if text == "none" || text == "off" || text == "silence" { return .None }
+    .Auto
+}
+
+pub fn Choice.name(c: Choice) -> str {
+    match c {
+        .Auto => "auto",
+        .Pipewire => "pipewire",
+        .Pulse => "pulse",
+        .None => "none",
+    }
+}
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Pipewire => "pipewire",
+        .Pulse => "pulse",
+        .None => "none",
+    }
+}
+
+pub fn parse_codec(text: str) -> CodecPref {
+    if text == "pcm" || text == "PCM" { return .Pcm }
+    if text == "aac" || text == "aac-lc" || text == "AAC" || text == "AAC-LC" { return .Aac }
+    .Auto
+}
+
+pub fn CodecPref.name(c: CodecPref) -> str {
+    match c {
+        .Auto => "auto",
+        .Pcm => "pcm",
+        .Aac => "aac",
+    }
+}
+
+/// Wire value stored on the phone session: 0 auto, 1 PCM, 2 AAC-LC.
+pub fn CodecPref.to_id(c: CodecPref) -> i32 {
+    match c {
+        .Auto => 0,
+        .Pcm => linux_auto.ids.CODEC_PCM,
+        .Aac => linux_auto.ids.CODEC_AAC_LC,
+    }
+}
+
+pub fn chunk_bytes(rate: u32, channels: u32) -> u64 {
+    let ch = if channels == 0 { 2 } else { channels.to_u64() }
+    let sr = if rate == 0 { 48000 } else { rate.to_u64() }
+    (sr * ch * 2 * FRAME_MS) / 1000
+}
+
+pub fn silence_n(n: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.zeroed(n)
     std.bytes.Bytes.into_vec(b)
 }
 
-fn pulse_up() -> bool needs { std.sys.Process } {
-    let cmd = std.sys.command("pactl")
-    cmd.args = ["info"]
+pub fn silence() -> Vec<u8> {
+    silence_n(CHUNK)
+}
+
+pub fn Source.idle() -> Source {
+    Source {
+        slot: -1, live: false, buf: std.bytes.Bytes.new(), chunk: CHUNK,
+        backend: .None, module_id: "", cleanup: "", env: [],
+    }
+}
+
+pub fn Source.idle_format(rate: u32, channels: u32) -> Source {
+    let s = Source.idle()
+    s.chunk = chunk_bytes(rate, channels)
+    s
+}
+
+fn has_bin(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let found = std.sys.which(name, std.sys.WhichMode.AllowScripts)
+    if found is .Some(_) { return true }
+    if std.sys.Fs.exists("/usr/bin/$name") ?? false { return true }
+    if std.sys.Fs.exists("/usr/local/bin/$name") ?? false { return true }
+    false
+}
+
+fn pipewire_socket() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let runtime = std.sys.Env.var("PIPEWIRE_RUNTIME_DIR") ?? ""
+    if !runtime.is_empty() {
+        if std.sys.Fs.exists(std.path.join(runtime, "pipewire-0")) ?? false { return true }
+        if std.sys.Fs.exists(runtime) ?? false { return true }
+    }
+    let xdg = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if !xdg.is_empty() {
+        if std.sys.Fs.exists(std.path.join(xdg, "pipewire-0")) ?? false { return true }
+    }
+    false
+}
+
+pub fn pipewire_present() -> bool needs { std.sys.Env, std.sys.Fs } {
+    has_bin("pw-cli") || has_bin("pw-cat") || has_bin("pw-record") || has_bin("wpctl") || pipewire_socket()
+}
+
+fn cmd_ok(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
     cmd.stdout = .Null
     cmd.stderr = .Null
     let ok = try {
@@ -34,28 +173,318 @@ fn pulse_up() -> bool needs { std.sys.Process } {
     ok
 }
 
-/// Start parec when PulseAudio or PipeWire-pulse is reachable. Otherwise the
-/// daemon sends silence so the head unit's audio sink stays open.
-pub fn start(env: Vec<str>) -> Source needs { std.sys.Env, std.sys.Fs, std.sys.Process, linux_auto.native.Io } {
-    if !pulse_up() {
-        return Source { slot: -1, live: false, buf: std.bytes.Bytes.new() }
-    }
-    let slot = linux_auto.child.spawn("parec", [
-        "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=20",
-    ], env, true) ?? -1
-    Source { slot, live: slot >= 0, buf: std.bytes.Bytes.new() }
+pub fn pulse_present() -> bool needs { std.sys.Process } {
+    cmd_ok("pactl", ["info"])
 }
 
-pub fn Source.stop(src: Source) needs { linux_auto.native.Io } {
+pub fn aac_encoder_available() -> bool needs { std.sys.Env, std.sys.Fs } {
+    has_bin("ffmpeg")
+}
+
+pub fn resolve(choice: Choice) -> Kind needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match choice {
+        .None => .None,
+        .Pipewire => if pipewire_present() { .Pipewire } else { .None },
+        .Pulse => if pulse_present() { .Pulse } else { .None },
+        .Auto => {
+            if pipewire_present() { .Pipewire }
+            else if pulse_present() { .Pulse }
+            else { .None }
+        },
+    }
+}
+
+/// parec args that **always** pin the monitor (never the default mic).
+pub fn pulse_capture_args(rate: u32, channels: u32, monitor: str) -> Vec<str> {
+    [
+        "--device=$monitor",
+        "--format=s16le",
+        "--rate=$rate",
+        "--channels=$channels",
+        "--latency-msec=20",
+    ]
+}
+
+/// pw-cat --record args pinned to the virtual sink monitor.
+pub fn pw_cat_capture_args(rate: u32, channels: u32, monitor: str) -> Vec<str> {
+    [
+        "--record",
+        "--target", monitor.clone(),
+        "--format", "s16",
+        "--rate", "$rate",
+        "--channels", "$channels",
+    ]
+}
+
+/// pw-record args pinned to the virtual sink monitor.
+pub fn pw_record_capture_args(rate: u32, channels: u32, monitor: str) -> Vec<str> {
+    [
+        "--target", monitor.clone(),
+        "--format", "s16",
+        "--rate", "$rate",
+        "--channels", "$channels",
+    ]
+}
+
+/// True when the argv selects a monitor (or named source), never the default mic.
+pub fn args_select_monitor(args: Vec<str>, monitor: str) -> bool {
+    if monitor.is_empty() { return false }
+    for a in args {
+        if a.contains(monitor) { return true }
+        if a.contains(".monitor") { return true }
+    }
+    false
+}
+
+/// True when a capture argv has no --device / --target / monitor pin.
+pub fn args_omit_device(args: Vec<str>) -> bool {
+    for a in args {
+        if a.contains("--device") { return false }
+        if a.contains("--target") { return false }
+        if a.contains(".monitor") { return false }
+    }
+    true
+}
+
+pub fn pactl_load_args() -> Vec<str> {
+    [
+        "load-module",
+        "module-null-sink",
+        "sink_name=$SINK_NAME",
+        "sink_properties=device.description=$SINK_DESC",
+    ]
+}
+
+pub fn pactl_unload_args(module_id: str) -> Vec<str> {
+    ["unload-module", module_id.clone()]
+}
+
+/// MPEG-4 AudioSpecificConfig for AAC-LC (2 bytes).
+pub fn sampling_index(rate: u32) -> u32 {
+    match rate {
+        96000 => 0,
+        88200 => 1,
+        64000 => 2,
+        48000 => 3,
+        44100 => 4,
+        32000 => 5,
+        24000 => 6,
+        22050 => 7,
+        16000 => 8,
+        12000 => 9,
+        11025 => 10,
+        8000 => 11,
+        7350 => 12,
+        _ => 3,
+    }
+}
+
+pub fn audio_specific_config(rate: u32, channels: u32) -> Vec<u8> {
+    let obj: u16 = 2
+    let sfi = sampling_index(rate).to_u16()
+    let ch: u16 = if channels == 0 { 2 } else if channels > 7 { 2 } else { channels.to_u16() }
+    let bits: u16 = (obj << 11) | (sfi << 7) | (ch << 3)
+    let out = std.bytes.Bytes.new()
+    out.push_u16_be(bits)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn adts_sync(data: [u8], at: u64) -> bool {
+    if at + 2 > data.len() { return false }
+    let sync: u8 = 255
+    let hi: u8 = 240
+    data[at] == sync && (data[at + 1] & hi) == hi
+}
+
+fn adts_header_len(data: [u8], at: u64) -> u64 {
+    if !adts_sync(data, at) { return 0 }
+    let one: u8 = 1
+    let zero: u8 = 0
+    if (data[at + 1] & one) == zero { 9 } else { 7 }
+}
+
+fn adts_frame_len(data: [u8], at: u64) -> u64 {
+    if at + 6 > data.len() { return 0 }
+    if !adts_sync(data, at) { return 0 }
+    ((data[at + 3].to_u64() & 3) << 11) | (data[at + 4].to_u64() << 3) | (data[at + 5].to_u64() >> 5)
+}
+
+/// Strip ADTS headers from `src`, appending raw AAC access units to `into`.
+/// Returns bytes consumed from `src`.
+pub fn strip_adts(src: [u8], mut into: std.bytes.Bytes) -> u64 {
+    let off: u64 = 0
+    while off + 7 <= src.len() {
+        if !adts_sync(src, off) {
+            off += 1
+        } else {
+            let hdr = adts_header_len(src, off)
+            let flen = adts_frame_len(src, off)
+            if hdr == 0 || flen < hdr || off + flen > src.len() { break }
+            if flen > hdr {
+                into.push_bytes(src[off + hdr..off + flen])
+            }
+            off += flen
+        }
+    }
+    off
+}
+
+/// Pull complete raw AAC frames out of `buf`, leaving a partial ADTS frame.
+pub fn take_aac_frames(mut buf: std.bytes.Bytes) -> Vec<u8> {
+    let src = buf.view_of()
+    let out = std.bytes.Bytes.new()
+    let n = strip_adts(src, mut out)
+    if n > 0 { buf.consume(n) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn run_out(program: str, args: Vec<str>, environ: Vec<str>) -> str needs { std.sys.Process } {
+    linux_auto.child.run_capture(program, args, environ) ?? ""
+}
+
+fn run_ok(program: str, args: Vec<str>, environ: Vec<str>) -> bool needs { std.sys.Process } {
+    let ok = try {
+        linux_auto.child.run_success(program, args, environ)?
+        true
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => false,
+        std.sys.Nonzero { output: _ } => false,
+    }
+    ok
+}
+
+fn load_null_sink(environ: Vec<str>) -> (str, str) needs { std.sys.Process } {
+    let out = run_out("pactl", pactl_load_args(), environ)
+    if !out.is_empty() {
+        return (out.clone(), "pactl")
+    }
+    let spec = "{ factory.name=support.null-audio-sink node.name=$SINK_NAME media.class=Audio/Sink object.linger=false audio.position=[FL FR] }"
+    if run_ok("pw-cli", ["create-node", "adapter", spec], environ) {
+        return ("pw", "pw-cli")
+    }
+    ("", "")
+}
+
+fn unload_null_sink(module_id: str, cleanup: str, environ: Vec<str>) needs { std.sys.Process } {
+    if cleanup == "pactl" && !module_id.is_empty() {
+        let _ = run_ok("pactl", pactl_unload_args(module_id), environ)
+        return
+    }
+    if cleanup == "pw-cli" {
+        let _ = run_ok("pw-cli", ["destroy", SINK_NAME], environ)
+    }
+}
+
+fn pick_capture(kind: Kind, rate: u32, channels: u32) -> (str, Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+    let mon = MONITOR
+    if kind is .None { return ("", []) }
+    if kind is .Pipewire {
+        if has_bin("pw-cat") {
+            return ("pw-cat", pw_cat_capture_args(rate, channels, mon))
+        }
+        if has_bin("pw-record") {
+            return ("pw-record", pw_record_capture_args(rate, channels, mon))
+        }
+    }
+    if has_bin("parec") {
+        return ("parec", pulse_capture_args(rate, channels, mon))
+    }
+    ("", [])
+}
+
+/// Start capture of the dedicated `"Linux Auto"` sink monitor.
+/// Never records the default microphone. Falls back to paced silence.
+pub fn start(env: Vec<str>, backend: Choice, rate: u32, channels: u32) -> Source needs { std.sys.Env, std.sys.Fs, std.sys.Process, linux_auto.native.Io } {
+    let kind = resolve(backend)
+    let n = chunk_bytes(rate, channels)
+    if kind is .None {
+        let s = Source.idle()
+        s.chunk = n
+        s.env = env.clone()
+        return s
+    }
+    let loaded = load_null_sink(env)
+    let rec = pick_capture(kind, if rate == 0 { 48000 } else { rate }, if channels == 0 { 2 } else { channels })
+    if rec.0.is_empty() || args_omit_device(rec.1) || !args_select_monitor(rec.1, MONITOR) {
+        if loaded.1 != "" { unload_null_sink(loaded.0, loaded.1, env) }
+        let s = Source.idle()
+        s.chunk = n
+        s.env = env.clone()
+        return s
+    }
+    let slot = linux_auto.child.spawn(rec.0, rec.1, env, true) ?? -1
+    Source {
+        slot,
+        live: slot >= 0,
+        buf: std.bytes.Bytes.new(),
+        chunk: n,
+        backend: kind,
+        module_id: loaded.0,
+        cleanup: loaded.1,
+        env: env.clone(),
+    }
+}
+
+pub fn Source.stop(src: Source) needs { linux_auto.native.Io, std.sys.Process } {
     if src.slot >= 0 { linux_auto.child.stop(src.slot) }
+    if src.cleanup != "" {
+        unload_null_sink(src.module_id, src.cleanup, src.env)
+    }
 }
 
 /// Next PCM chunk, or silence when capture is unavailable or not yet ready.
 pub fn Source.pull(mut src: Source) -> Vec<u8> needs { linux_auto.native.Io } {
-    if !src.live { return silence() }
+    let n = if src.chunk == 0 { CHUNK } else { src.chunk }
+    if !src.live {
+        if n == CHUNK { return silence() }
+        return silence_n(n)
+    }
     let _ = linux_auto.child.read_some(src.slot, mut src.buf) ?? 0
-    if src.buf.len() < CHUNK { return silence() }
-    let chunk = src.buf.view_of()[0..CHUNK].to_vec()
-    src.buf.consume(CHUNK)
+    if src.buf.len() < n {
+        if n == CHUNK { return silence() }
+        return silence_n(n)
+    }
+    let chunk = src.buf.view_of()[0..n].to_vec()
+    src.buf.consume(n)
     chunk
+}
+
+pub fn ffmpeg_aac_args(rate: u32, channels: u32) -> Vec<str> {
+    [
+        "-hide_banner", "-loglevel", "error",
+        "-f", "s16le",
+        "-ar", "$rate",
+        "-ac", "$channels",
+        "-i", "pipe:0",
+        "-c:a", "aac",
+        "-profile:a", "aac_low",
+        "-b:a", "128k",
+        "-f", "adts",
+        "pipe:1",
+    ]
+}
+
+pub fn AacEncoder.idle() -> AacEncoder {
+    AacEncoder { slot: -1, live: false, buf: std.bytes.Bytes.new() }
+}
+
+pub fn AacEncoder.start(rate: u32, channels: u32, env: Vec<str>) -> AacEncoder needs { std.sys.Env, std.sys.Fs, linux_auto.native.Io } {
+    if !aac_encoder_available() {
+        return AacEncoder.idle()
+    }
+    let sr = if rate == 0 { 48000 } else { rate }
+    let ch = if channels == 0 { 2 } else { channels }
+    let slot = linux_auto.child.spawn_io("ffmpeg", ffmpeg_aac_args(sr, ch), env) ?? -1
+    AacEncoder { slot, live: slot >= 0, buf: std.bytes.Bytes.new() }
+}
+
+pub fn AacEncoder.stop(enc: AacEncoder) needs { linux_auto.native.Io } {
+    if enc.slot >= 0 { linux_auto.child.stop(enc.slot) }
+}
+
+pub fn AacEncoder.push(mut enc: AacEncoder, pcm: [u8]) -> Vec<u8> needs { linux_auto.native.Io } {
+    if !enc.live || pcm.len() == 0 { return [] }
+    let _ = linux_auto.child.write_some(enc.slot, pcm) ?? 0
+    let _ = linux_auto.child.read_some(enc.slot, mut enc.buf) ?? 0
+    take_aac_frames(mut enc.buf)
 }

@@ -25,6 +25,8 @@ test "session flags parse cert mode paths and allow-expired" {
     assert def.key == ""
     assert def.ca == ""
     assert !def.allow_expired
+    assert def.audio is .Auto
+    assert def.audio_codec is .Auto
 
     let custom = linux_auto.options_from(["listen", "--cert-mode", "custom"])
     assert custom.cert_mode == "custom"
@@ -38,6 +40,13 @@ test "session flags parse cert mode paths and allow-expired" {
     let expired = linux_auto.options_from(["wireless", "--cert-mode", "self-signed", "--allow-expired-cert"])
     assert expired.cert_mode == "self-signed"
     assert expired.allow_expired
+
+    let audio = linux_auto.options_from(["listen", "--audio", "pipewire", "--audio-codec", "aac"])
+    assert audio.audio is .Pipewire
+    assert audio.audio_codec is .Aac
+    let silence = linux_auto.options_from(["listen", "--audio", "none", "--audio-codec", "pcm"])
+    assert silence.audio is .None
+    assert silence.audio_codec is .Pcm
 }
 
 test "valid import status clear and 0600 key mode" {

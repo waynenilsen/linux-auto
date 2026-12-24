@@ -23,6 +23,7 @@ pub shareable extern service Io {
     fn rfcomm_connect(addr: [u8], channel: i32) -> i32 = "rfcomm_connect"
     fn proc_spawn(argv: [u8], env: [u8], capture: i32) -> i32 = "proc_spawn"
     fn proc_read(slot: i32, mut buf: [u8]) -> i32 = "proc_read"
+    fn proc_write(slot: i32, buf: [u8]) -> i32 = "proc_write"
     fn proc_stop(slot: i32) = "proc_stop"
     fn proc_alive(slot: i32) -> i32 = "proc_alive"
     fn linux_socketpair() -> i32 = "linux_socketpair"

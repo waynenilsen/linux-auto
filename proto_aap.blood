@@ -45,10 +45,12 @@ pub struct VideoConfig {
     pub density: u32
 }
 
+@derive(Copy, Eq)
 pub struct AudioConfig {
     pub sample_rate: u32
     pub bits: u32
     pub channels: u32
+    pub codec: i32
 }
 
 pub struct TouchScreen {
@@ -97,12 +99,13 @@ fn decode_video_config(data: [u8], mut r: proto.Reader) -> VideoConfig fails { p
 }
 
 fn decode_audio_config(data: [u8], mut r: proto.Reader) -> AudioConfig fails { proto.Error } {
-    let cfg = AudioConfig { sample_rate: 48000, bits: 16, channels: 2 }
+    let cfg = AudioConfig { sample_rate: 48000, bits: 16, channels: 2, codec: 0 }
     while r.next(data)? is .Some(f) {
         match f.number() {
             1 => cfg.sample_rate = r.uint32(data, f)?,
             2 => cfg.bits = r.uint32(data, f)?,
             3 => cfg.channels = r.uint32(data, f)?,
+            4 => cfg.codec = r.enum_i32(data, f)?,
             _ => (),
         }
     }
@@ -219,6 +222,7 @@ pub fn encode_audio_config(cfg: AudioConfig) -> Vec<u8> {
     w.present_uint32(1, cfg.sample_rate)
     w.present_uint32(2, cfg.bits)
     w.present_uint32(3, cfg.channels)
+    if cfg.codec != 0 { w.present_enum_i32(4, cfg.codec) }
     w.finish()
 }
 
@@ -240,7 +244,8 @@ pub fn encode_service(s: ServiceInfo) -> Vec<u8> {
         },
         .Audio => {
             let inner = proto.Writer.new()
-            inner.present_enum_i32(1, linux_auto.ids.CODEC_PCM)
+            let codec = if s.codec == 0 { linux_auto.ids.CODEC_PCM } else { s.codec }
+            inner.present_enum_i32(1, codec)
             inner.present_enum_i32(2, s.audio_type)
             for cfg in s.audio {
                 inner.message(3, encode_audio_config(cfg).view_of())
@@ -316,6 +321,15 @@ pub fn encode_setup(codec: i32) -> Vec<u8> {
     let w = proto.Writer.new()
     w.enum_i32(1, codec)
     w.finish()
+}
+
+pub fn decode_setup(data: [u8]) -> i32 fails { proto.Error } {
+    let codec: i32 = 0
+    let r = proto.Reader.new(data, opts())?
+    while r.next(data)? is .Some(f) {
+        if f.number() == 1 { codec = r.enum_i32(data, f)? }
+    }
+    codec
 }
 
 pub struct MediaConfig {
@@ -547,6 +561,127 @@ pub fn encode_focus_request() -> Vec<u8> {
     let w = proto.Writer.new()
     w.enum_i32(2, linux_auto.ids.VIDEO_FOCUS_PROJECTED)
     w.finish()
+}
+
+pub fn encode_audio_focus_request(kind: i32) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.enum_i32(1, kind)
+    w.finish()
+}
+
+pub fn decode_audio_focus_request(data: [u8]) -> i32 fails { proto.Error } {
+    let kind: i32 = 0
+    if data.len() == 0 { return 0 }
+    let r = proto.Reader.new(data, opts())?
+    while r.next(data)? is .Some(f) {
+        if f.number() == 1 { kind = r.enum_i32(data, f)? }
+    }
+    kind
+}
+
+pub fn encode_audio_focus_notification(state: i32) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.enum_i32(1, state)
+    w.finish()
+}
+
+pub fn decode_audio_focus_notification(data: [u8]) -> i32 fails { proto.Error } {
+    let state: i32 = 0
+    if data.len() == 0 { return 0 }
+    let r = proto.Reader.new(data, opts())?
+    while r.next(data)? is .Some(f) {
+        if f.number() == 1 { state = r.enum_i32(data, f)? }
+    }
+    state
+}
+
+@derive(Copy, Eq)
+pub struct PickedAudio {
+    pub channel: u8
+    pub codec: i32
+    pub sample_rate: u32
+    pub bits: u32
+    pub channels: u32
+    pub index: u32
+    pub stream_type: i32
+}
+
+pub fn config_codec(service_codec: i32, cfg: AudioConfig) -> i32 {
+    if cfg.codec != 0 {
+        cfg.codec
+    } else if service_codec != 0 {
+        service_codec
+    } else {
+        linux_auto.ids.CODEC_PCM
+    }
+}
+
+fn score_audio(codec: i32, pref: i32, aac_ok: bool) -> i32 {
+    if codec == linux_auto.ids.CODEC_AAC_LC {
+        if !aac_ok { return 1 }
+        if pref == linux_auto.ids.CODEC_AAC_LC { return 50 }
+        if pref == 0 { return 40 }
+        return 5
+    }
+    if pref == linux_auto.ids.CODEC_PCM { return 50 }
+    if pref == 0 { return 30 }
+    20
+}
+
+/// Pick the best AudioConfiguration for `stream_type`.
+/// `pref` is 0 (auto), `CODEC_PCM`, or `CODEC_AAC_LC`.
+pub fn pick_audio(services: Vec<ServiceInfo>, stream_type: i32, pref: i32, aac_ok: bool) -> Option<PickedAudio> {
+    let best_score: i32 = -1
+    let found = false
+    let pick = PickedAudio {
+        channel: 0,
+        codec: linux_auto.ids.CODEC_PCM,
+        sample_rate: if stream_type == linux_auto.ids.AUDIO_STREAM_GUIDANCE { 16000 } else { 48000 },
+        bits: 16,
+        channels: if stream_type == linux_auto.ids.AUDIO_STREAM_GUIDANCE { 1 } else { 2 },
+        index: 0,
+        stream_type,
+    }
+    for s in services {
+        match s.kind {
+            .Audio => {
+                if s.audio_type != stream_type { () } else {
+                    let idx: u32 = 0
+                    if s.audio.len() == 0 {
+                        let codec = if s.codec == 0 { linux_auto.ids.CODEC_PCM } else { s.codec }
+                        let score = score_audio(codec, pref, aac_ok)
+                        if score > best_score {
+                            best_score = score
+                            found = true
+                            pick.channel = s.id.to_u8()
+                            pick.codec = codec
+                            pick.index = 0
+                        }
+                    } else {
+                        let svc_codec = s.codec
+                        let svc_id = s.id
+                        for cfg in s.audio {
+                            let codec = config_codec(svc_codec, cfg)
+                            let score = score_audio(codec, pref, aac_ok)
+                            if score > best_score {
+                                best_score = score
+                                found = true
+                                pick.channel = svc_id.to_u8()
+                                pick.codec = codec
+                                pick.sample_rate = if cfg.sample_rate == 0 { pick.sample_rate } else { cfg.sample_rate }
+                                pick.bits = if cfg.bits == 0 { 16 } else { cfg.bits }
+                                pick.channels = if cfg.channels == 0 { pick.channels } else { cfg.channels }
+                                pick.index = idx
+                            }
+                            idx += 1
+                        }
+                    }
+                }
+            },
+            _ => (),
+        }
+    }
+    if found { .Some(pick) } else { .None }
 }
 
 pub fn media_timestamp_body(ts_us: u64, payload: [u8]) -> Vec<u8> {
