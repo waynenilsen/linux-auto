@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+
+# linux-auto (Omamobile package)
+
+Android Auto phone for Arch Linux ARM + Hyprland + Omarchy: a Blood
+`linux-auto` daemon, `linux-auto-ui` (GTK4/libadwaita companion), and
+`linux-auto-car-shell` (landscape car viewport). The full tree lives in
+[waynenilsen/linux-auto](https://github.com/waynenilsen/linux-auto);
+this directory is the three-file drop-in for `omamobile/omamobile`
+(`packages/linux-auto/`), matching `packages/omacam/`.
+
+- **A new release:** tag `vX.Y.Z` on linux-auto, set `pkgver` here, put
+  the tarball sha256 in `sha256sums`
+  (`curl -sL https://github.com/waynenilsen/linux-auto/archive/refs/tags/vX.Y.Z.tar.gz | sha256sum`),
+  and run `tools/build-packages packages/linux-auto`.
+- **Build time:** Blood 0.0.22 publishes `linux-x86_64` and
+  `linux-arm64` compiler archives. The UI is Python + PyGObject, so
+  qemu-user does not compile Rust or Node. `check()` runs the GTK-free
+  controller tests.
+- Pixel 7 Pro (`cheetah`, `aarch64`) is the reference device.

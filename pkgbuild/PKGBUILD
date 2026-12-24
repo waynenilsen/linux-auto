@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: Wayne Nilsen <waynenilsen@gmail.com>
+#
+# In-tree PKGBUILD (like omacam's pkgbuild/PKGBUILD). Builds from the
+# checkout: Blood 0.0.22 has linux-x86_64 and linux-arm64 compiler
+# archives, so aarch64 and x86_64 both compile natively. The GTK4 /
+# libadwaita companion is Python, so qemu-user package builds do not
+# pull a Rust or Node toolchain.
+pkgname=linux-auto
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Linux Auto: Android Auto phone + touch-first Omamobile companion"
+arch=(aarch64 x86_64)
+url="https://github.com/waynenilsen/linux-auto"
+license=('MIT')
+install='linux-auto.install'
+options=('!debug' '!lto' '!strip')
+depends=(
+  bluez
+  bluez-libs
+  ffmpeg
+  glib2
+  glibc
+  'gtk4>=4.14'
+  hicolor-icon-theme
+  'libadwaita>=1.5'
+  libx11
+  libxtst
+  libxkbcommon
+  openssl
+  pipewire
+  python
+  python-gobject
+  systemd
+  wayland
+)
+makedepends=(
+  clang
+  pkgconf
+  python
+)
+optdepends=(
+  'labwc: preferred headless Wayland car display'
+  'sway: Wayland car display fallback'
+  'wlr-randr: set HEADLESS-1 mode'
+  'grim: car-display screenshots'
+  'wf-recorder: fast H.264 capture'
+  'networkmanager: join the head-unit Wi-Fi for wireless Android Auto'
+  'gnome-maps: Maps tile on the car viewport'
+  'omaphone: Phone tile on the car viewport'
+  'omamessages: Messages tile on the car viewport'
+  'pipewire-pulse: PulseAudio-compatible sink routing'
+)
+source=()
+sha256sums=()
+
+_blood_root() {
+  printf '%s\n' "${srcdir:-$startdir}/blood-root"
+}
+
+prepare() {
+  if command -v blood >/dev/null 2>&1; then
+    return 0
+  fi
+  cd "$startdir/.."
+  ./tools/fetch-blood.sh "$(_blood_root)"
+}
+
+build() {
+  cd "$startdir/.."
+  if command -v blood >/dev/null 2>&1; then
+    :
+  else
+    export PATH="$(_blood_root)/bin:$PATH"
+  fi
+  make PREFIX=/usr cli lib
+}
+
+check() {
+  cd "$startdir/.."
+  PYTHONPATH=ui python3 -m unittest discover -s tests/ui -t . -p 'test_*.py'
+}
+
+package() {
+  cd "$startdir/.."
+  make PREFIX=/usr DESTDIR="$pkgdir" install
+}

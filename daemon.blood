@@ -96,6 +96,25 @@ fn say(text: str) needs { std.sys.Stdio } {
     std.sys.Stdio.write_out(std.bytes.of_str(line).view_of()) ?? ()
 }
 
+/// Machine-readable line the GTK companion parses. Keep the `linux-auto:` prefix stable.
+pub fn format_event(kv: str) -> str {
+    "linux-auto: $kv"
+}
+
+fn event(kv: str) needs { std.sys.Stdio } {
+    say(format_event(kv))
+}
+
+fn codec_name(codec: i32) -> str {
+    if codec == linux_auto.ids.CODEC_AAC_LC { "aac" }
+    else if codec == linux_auto.ids.CODEC_PCM { "pcm" }
+    else { "auto" }
+}
+
+fn bool_flag(v: bool) -> str {
+    if v { "1" } else { "0" }
+}
+
 struct Media {
     screen_on: bool
     screen: linux_auto.display.Screen
@@ -113,6 +132,7 @@ struct Media {
     applied_rotary: u32
     codec: Vec<u8>
     stream: std.bytes.Bytes
+    announced: bool
 }
 
 fn Media.idle() -> Media {
@@ -143,10 +163,12 @@ fn Media.idle() -> Media {
         applied_rotary: 0,
         codec: [],
         stream: std.bytes.Bytes.new(),
+        announced: false,
     }
 }
 
-fn Media.stop(mut m: Media) needs { linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland, std.sys.Process } {
+fn Media.stop(mut m: Media) needs { linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    linux_auto.display.close_car_windows()
     if m.enc_on {
         linux_auto.capture.Encoder.stop(m.enc)
         m.enc_on = false
@@ -177,6 +199,8 @@ fn Media.ensure_audio(mut m: Media, phone: linux_auto.session.Phone, audio: linu
     m.audio = linux_auto.audio.start(env, audio, rate, ch)
     m.audio_on = true
     say("audio ${linux_auto.audio.Choice.name(audio)} (${linux_auto.audio.Kind.name(m.audio.backend)}) ${rate}Hz ${ch}ch")
+    let codec = codec_name(phone.audio_codec)
+    event("event=audio codec=$codec sink=${linux_auto.audio.SINK_NAME} backend=${linux_auto.audio.Kind.name(m.audio.backend)} rate=$rate channels=$ch")
     if phone.audio_codec == linux_auto.ids.CODEC_AAC_LC && !m.aac_on {
         m.aac = linux_auto.audio.AacEncoder.start(rate, ch, env)
         m.aac_on = m.aac.live
@@ -218,6 +242,12 @@ fn Media.ensure(mut m: Media, phone: linux_auto.session.Phone, want_display: boo
             m.input = input
             m.input_on = true
             std.sys.Clock.sleep(std.time.millis(250))
+        }
+        if !m.announced {
+            m.announced = true
+            let codec = codec_name(phone.audio_codec)
+            let backend = if m.screen_on { linux_auto.backend.Kind.name(m.screen.kind) } else { "none" }
+            event("event=connected width=${phone.width} height=${phone.height} fps=${phone.fps} codec=$codec sink=${linux_auto.audio.SINK_NAME} backend=$backend")
         }
     }
     Media.ensure_audio(mut m, phone, audio)
@@ -303,11 +333,22 @@ fn pump_link(mut phone: linux_auto.session.Phone, mut link: linux_auto.link.Link
 
 fn pump_usb(mut phone: linux_auto.session.Phone, mut pipe: linux_auto.usb.Pipe, move media: Media, opt: Options) -> Media needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland, linux_auto.native.Usb } fails { Error } {
     let started = now_ms()
+    let waiting = false
     loop {
         if !linux_auto.usb.ready() {
+            if !waiting {
+                waiting = true
+                say("waiting for USB accessory")
+                event("event=waiting_usb")
+            }
             std.sys.Clock.sleep(std.time.millis(20))
             if opt.seconds > 0 && now_ms() >= started + opt.seconds.to_u64() * 1000 { break }
             continue
+        }
+        if waiting {
+            waiting = false
+            say("USB accessory ready")
+            event("event=headunit transport=usb")
         }
         let _ = linux_auto.usb.Pipe.read_some(mut pipe) ?? { fail Error { code: 8 } }
         if pipe.inbox.len() > 0 {
@@ -336,6 +377,7 @@ pub fn serve_tcp(port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto
     let id = load_identity(opt)?
     let bound = linux_auto.link.listen(port) ?? { fail Error { code: 10 } }
     say("listening on ${bound.1}")
+    event("event=listening port=$port")
     loop {
         let client = linux_auto.link.accept(bound.0) ?? { fail Error { code: 10 } }
         let .Some(raw) = client else {
@@ -343,6 +385,7 @@ pub fn serve_tcp(port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto
             continue
         }
         say("head unit connected")
+        event("event=headunit transport=tcp")
         let phone = open_phone(id, opt)?
         let link = linux_auto.link.Link.tcp(raw)
         let media = Media.idle()
@@ -350,6 +393,7 @@ pub fn serve_tcp(port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto
         Media.stop(mut media)
         linux_auto.link.Link.close(mut link)
         linux_auto.session.Phone.close(phone)
+        event("event=idle")
         if opt.seconds > 0 { break }
     }
     let listener = linux_auto.link.Link.tcp(bound.0)
@@ -366,11 +410,13 @@ pub fn connect_tcp(host: str, port: u16, opt: Options) -> () needs { std.sys.Hos
     Media.stop(mut media)
     linux_auto.link.Link.close(mut link)
     linux_auto.session.Phone.close(phone)
+    event("event=idle")
 }
 
 pub fn serve_usb(mode: i32, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland, linux_auto.native.Usb } fails { Error } {
     let st = linux_auto.usb.status()
     say("udc=${st.udc} accessory=${st.accessory}")
+    event("event=waiting_usb udc=${bool_flag(st.udc)} accessory=${bool_flag(st.accessory)}")
     linux_auto.usb.open(mode) ?? { fail Error { code: 12 } }
     let id = load_identity(opt)?
     let phone = open_phone(id, opt)?
@@ -380,9 +426,12 @@ pub fn serve_usb(mode: i32, opt: Options) -> () needs { std.sys.Host, linux_auto
     Media.stop(mut media)
     linux_auto.usb.Pipe.close(mut pipe)
     linux_auto.session.Phone.close(phone)
+    event("event=idle")
 }
 
 pub fn serve_wireless(addr: str, channel: i32, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
+    say("connecting wireless $addr")
+    event("event=connecting_wireless bt=$addr channel=$channel")
     let raw = linux_auto.wireless.connect_car(addr, channel, true) ?? { fail Error { code: 13 } }
     let id = load_identity(opt)?
     let phone = open_phone(id, opt)?
@@ -392,6 +441,7 @@ pub fn serve_wireless(addr: str, channel: i32, opt: Options) -> () needs { std.s
     Media.stop(mut media)
     linux_auto.link.Link.close(mut link)
     linux_auto.session.Phone.close(phone)
+    event("event=idle")
 }
 
 fn pump_pair(mut phone: linux_auto.session.Phone, mut hu: linux_auto.headunit.HeadUnit, mut phone_link: linux_auto.link.Link, mut hu_link: linux_auto.link.Link, move media: Media, want_display: bool, backend: linux_auto.backend.Choice, audio: linux_auto.audio.Choice, want_frames: u32) -> Media needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {

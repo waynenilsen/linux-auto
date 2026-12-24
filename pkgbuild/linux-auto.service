@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Linux Auto USB Android Auto session
+Documentation=file:///usr/share/doc/linux-auto/README.md
+After=pipewire.service bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/linux-auto usb --backend auto --audio auto --audio-codec auto
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

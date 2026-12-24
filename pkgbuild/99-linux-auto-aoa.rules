@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Android Open Accessory / Android Auto on the phone (gadget / accessory).
+KERNEL=="usb_accessory", TAG+="uaccess", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}="linux-auto.service"
+SUBSYSTEM=="udc", ACTION=="bind", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}="linux-auto.service"
+
+# Host-side AOA IDs (Google accessory), if a dock presents them to this machine.
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d00", TAG+="uaccess", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}="linux-auto.service"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d01", TAG+="uaccess", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}="linux-auto.service"

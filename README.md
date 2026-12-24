@@ -21,7 +21,35 @@ blood build linux_auto.cli.main -o linux-auto
 make lib          # liblinux_auto.so, liblinux_auto.a, C ABI header
 make test-ffi     # C (and Rust, if rustc is present) embedder tests
 make test-blood-lib   # workspace Path consumer in examples/blood_lib
+make test-ui      # GTK-free companion / car-shell controller tests
 ```
+
+## Omamobile companion and car viewport
+
+Everyday use on a Linux phone is **Linux Auto** (`linux-auto-ui`): GTK4 +
+libadwaita, touch-first, 48px+ targets, adaptive from ~360px portrait to
+landscape. Connect / Disconnect is the hero action. Wired USB-C and
+Wireless share a Bluetooth car picker. Certificates import through a
+sheet, not a terminal. A dedicated **car viewport shell**
+(`linux-auto-car-shell`) fills the headless Wayland output the daemon
+starts for the head unit — left rail, glanceable 800×480 / 1280×720
+dashboard, MPRIS transport. Phone launches `omaphone --car` (or D-Bus
+`open-car-window` on `org.omamobile.Phone`); Messages does the same for
+`omamessages` / `org.omamobile.Messages`; Maps uses `gnome-maps --new-window`.
+Hyprland rules pin windows titled `Phone (Car)` and `Messages (Car)` to
+the car output. Disconnect sends `close-car-window`.
+
+```sh
+linux-auto-ui
+linux-auto-car-shell --width 800 --height 480 --demo
+linux-auto-ui --print-car-env --width 1280 --height 720
+```
+
+Arch packaging lives in `pkgbuild/PKGBUILD` (`aarch64` and `x86_64`).
+The three-file drop-in for `omamobile/omamobile` is `contrib/omamobile/`
+(copy to `packages/linux-auto/` after tagging `vX.Y.Z`). Blood 0.0.22
+publishes `linux-arm64` compiler archives; the UI is Python + PyGObject.
+See [docs/omamobile.md](docs/omamobile.md).
 
 This repository is a Blood workspace. The root package `linux_auto` is the library other Blood programs import. The CLI (`cli/`) and C ABI (`cabi/`) are workspace members, so a Git consumer typechecks the library without compiling the program's `provide` or approving `@export` callbacks. `make cli` and `blood build linux_auto.cli.main -o linux-auto` still produce the `linux-auto` binary.
 
@@ -353,6 +381,7 @@ A session handle is not safe for concurrent use. Distinct handles may run on dif
 blood test --timeout 90
 make test-ffi
 make test-blood-lib
+make test-ui
 ```
 
 Covered paths: AAP framing and fragmentation, protobuf discovery and touch reports, TLS handshake with the mock head unit, service discovery and channel open (including PCM and AAC-LC audio configs, AudioSpecificConfig, and Audio Focus request/notification), touch-to-monitor mapping, Wayland DPI/scale mapping, backend selection (`auto`/`wayland`/`x11`), audio backend selection (`auto`/`pipewire`/`pulse`/`none`) and monitor-sink capture args that never pin the default mic, gesture classification, WPP frames, wired one-frame loopback, wireless bootstrap, TCP H.264 loopback, the XFCE capture plus touch path, the headless Wayland session plus H.264 plus touch path, runtime certificate import/status/clear (including mismatched keys, corrupted PEM, expired certs, `0600` key permissions, and an AAP mutual-TLS loopback with an imported identity), and the C ABI (`make lib` / `make test-ffi`, shared and static) for C, C++, and Rust embedders including `on_audio_config`, `la_session_push_audio_frame`, and `la_session_request_audio_focus`.

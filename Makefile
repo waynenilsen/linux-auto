@@ -25,7 +25,7 @@ RUST_EXAMPLE := $(BUILDDIR)/ffi_rust_example
 
 LDFLAGS_PRIVATE := -lssl -lcrypto -lX11 -lXtst -lbluetooth -lwayland-client -lxkbcommon -ldl -lpthread -lm
 
-.PHONY: all cli lib pc examples test test-ffi test-blood test-blood-lib check lint clean install
+.PHONY: all cli lib pc examples test test-ffi test-blood test-blood-lib test-ui check lint clean install screenshots
 
 all: cli lib pc
 
@@ -102,14 +102,45 @@ test-ffi: $(C_TEST) $(C_TEST_STATIC) $(C_EXAMPLE) $(CXX_EXAMPLE) $(RUST_EXAMPLE)
 	LD_LIBRARY_PATH=$(CURDIR)/$(LIBDIR):$$LD_LIBRARY_PATH ./$(CXX_EXAMPLE)
 	if [ -x $(RUST_EXAMPLE) ]; then LD_LIBRARY_PATH=$(CURDIR)/$(LIBDIR):$$LD_LIBRARY_PATH ./$(RUST_EXAMPLE); fi
 
-test: test-blood test-ffi
+test-ui:
+	PYTHONPATH=$(CURDIR)/ui python3 -m unittest discover -s tests/ui -t $(CURDIR) -p 'test_*.py'
 
-install: lib pc
-	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/lib/pkgconfig
+test: test-blood test-ffi test-ui
+
+screenshots:
+	sh tools/screenshot-ui.sh
+
+install: cli lib pc
+	install -d $(DESTDIR)$(PREFIX)/bin \
+	  $(DESTDIR)$(PREFIX)/lib \
+	  $(DESTDIR)$(PREFIX)/include \
+	  $(DESTDIR)$(PREFIX)/lib/pkgconfig \
+	  $(DESTDIR)$(PREFIX)/share/linux-auto/ui \
+	  $(DESTDIR)$(PREFIX)/share/applications \
+	  $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps \
+	  $(DESTDIR)$(PREFIX)/lib/systemd/user \
+	  $(DESTDIR)$(PREFIX)/lib/udev/rules.d \
+	  $(DESTDIR)$(PREFIX)/lib/udev \
+	  $(DESTDIR)$(PREFIX)/share/licenses/linux-auto \
+	  $(DESTDIR)$(PREFIX)/share/doc/linux-auto
+	install -m 755 $(CLI) $(DESTDIR)$(PREFIX)/bin/linux-auto
+	install -m 755 ui/linux-auto-ui $(DESTDIR)$(PREFIX)/bin/linux-auto-ui
+	install -m 755 ui/linux-auto-car-shell $(DESTDIR)$(PREFIX)/bin/linux-auto-car-shell
+	cp -a ui/linux_auto_ui $(DESTDIR)$(PREFIX)/share/linux-auto/ui/
 	install -m 644 $(SO) $(DESTDIR)$(PREFIX)/lib/
 	install -m 644 $(A) $(DESTDIR)$(PREFIX)/lib/
 	install -m 644 include/linux_auto.h $(DESTDIR)$(PREFIX)/include/
 	sed -e 's|@PREFIX@|$(PREFIX)|g' -e 's|@VERSION@|$(VERSION)|g' linux-auto.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/linux-auto.pc
+	install -m 644 pkgbuild/linux-auto.desktop $(DESTDIR)$(PREFIX)/share/applications/linux-auto.desktop
+	install -m 644 pkgbuild/linux-auto.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/linux-auto.svg
+	install -m 644 pkgbuild/linux-auto.service $(DESTDIR)$(PREFIX)/lib/systemd/user/linux-auto.service
+	install -m 644 pkgbuild/99-linux-auto-aoa.rules $(DESTDIR)$(PREFIX)/lib/udev/rules.d/99-linux-auto-aoa.rules
+	install -m 755 pkgbuild/linux-auto-udev.sh $(DESTDIR)$(PREFIX)/lib/udev/linux-auto
+	install -m 644 pkgbuild/hyprland-linux-auto.conf $(DESTDIR)$(PREFIX)/share/linux-auto/hyprland-linux-auto.conf
+	install -m 644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/linux-auto/LICENSE
+	install -m 644 README.md $(DESTDIR)$(PREFIX)/share/doc/linux-auto/README.md
+	install -m 644 docs/omamobile.md $(DESTDIR)$(PREFIX)/share/doc/linux-auto/omamobile.md
 
 clean:
 	rm -rf $(LIBDIR) $(BUILDDIR) $(CLI) $(PC) examples/ffi_c/demo examples/ffi_rust/demo examples/ffi_rust/target
+	find ui tests -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
