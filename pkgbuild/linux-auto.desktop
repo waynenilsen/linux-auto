@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Desktop Entry]
+Type=Application
+Name=Linux Auto
+GenericName=Android Auto
+Comment=Connect this phone to a car head unit over USB-C or wireless Android Auto
+Exec=linux-auto-ui
+Icon=linux-auto
+Terminal=false
+Categories=Utility;Network;GTK;
+Keywords=android;auto;car;usb;bluetooth;omamobile;
+StartupWMClass=linux-auto
+X-Purism-FormFactor=Workstation;Mobile;

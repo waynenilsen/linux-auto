@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Launcher for the Linux Auto car viewport shell."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+INSTALLED = Path("/usr/share/linux-auto/ui")
+for candidate in (HERE, INSTALLED):
+    if (candidate / "linux_auto_ui").is_dir():
+        sys.path.insert(0, str(candidate))
+        break
+
+os.environ.setdefault("GDK_BACKEND", os.environ.get("GDK_BACKEND", "wayland,x11"))
+
+from linux_auto_ui.__main__ import main
+
+if __name__ == "__main__":
+    argv = sys.argv[1:]
+    if "--car-shell" not in argv:
+        argv = ["--car-shell", *argv]
+    raise SystemExit(main(argv))

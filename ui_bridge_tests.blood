@@ -1,0 +1,34 @@
+namespace linux_auto.ui_bridge_tests
+
+test "daemon event lines stay machine readable" {
+    assert linux_auto.daemon.format_event("event=waiting_usb") == "linux-auto: event=waiting_usb"
+    assert linux_auto.daemon.format_event("event=connected width=800 height=480 fps=30 codec=aac sink=linux_auto_sink backend=wayland") == "linux-auto: event=connected width=800 height=480 fps=30 codec=aac sink=linux_auto_sink backend=wayland"
+    assert linux_auto.daemon.format_event("event=connecting_wireless bt=AA:BB:CC:11:22:33") == "linux-auto: event=connecting_wireless bt=AA:BB:CC:11:22:33"
+}
+
+test "car gtk env scales 800x480 and 1280x720" {
+    let compact = linux_auto.display.gtk_car_env([], 800, 480, 160)
+    let found_scale = false
+    let found_font = false
+    let found_width = false
+    for item in compact {
+        if item == "GDK_DPI_SCALE=1.15" { found_scale = true }
+        if item == "GTK_FONT_NAME=Sans 16" { found_font = true }
+        if item == "LINUX_AUTO_CAR_WIDTH=800" { found_width = true }
+    }
+    assert found_scale
+    assert found_font
+    assert found_width
+    let wide = linux_auto.display.gtk_car_env([], 1280, 720, 160)
+    let found_wide_font = false
+    for item in wide {
+        if item == "GTK_FONT_NAME=Sans 18" { found_wide_font = true }
+    }
+    assert found_wide_font
+}
+
+test "close car windows is a no-op without the omamobile buses" {
+    provide { std.sys.Host } {
+        linux_auto.display.close_car_windows()
+    }
+}

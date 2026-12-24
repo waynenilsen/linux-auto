@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: Wayne Nilsen <waynenilsen@gmail.com>
+#
+# linux-auto, Omamobile's Android Auto phone: Blood CLI + C ABI + a
+# GTK4/libadwaita companion and car viewport shell. Its own repository
+# carries the full app, desktop entry, icon, systemd unit, udev rule,
+# and pkgbuild/PKGBUILD; this one builds a pinned GitHub release.
+#
+# Drop this directory into omamobile/omamobile as packages/linux-auto/
+# after tagging vX.Y.Z on waynenilsen/linux-auto.
+#
+# A new release: tag it in linux-auto (`vX.Y.Z`), set pkgver here, put
+# the tarball's sha256 in sha256sums
+# (`curl -sL https://github.com/waynenilsen/linux-auto/archive/refs/tags/vX.Y.Z.tar.gz | sha256sum`),
+# and run tools/build-packages packages/linux-auto.
+pkgname=linux-auto
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Linux Auto: Android Auto phone + touch-first Omamobile companion"
+arch=(aarch64 x86_64)
+url="https://github.com/waynenilsen/linux-auto"
+license=('MIT')
+depends=(
+  bluez
+  bluez-libs
+  ffmpeg
+  glib2
+  glibc
+  'gtk4>=4.14'
+  hicolor-icon-theme
+  'libadwaita>=1.5'
+  libx11
+  libxtst
+  libxkbcommon
+  openssl
+  pipewire
+  python
+  python-gobject
+  systemd
+  wayland
+)
+makedepends=(
+  clang
+  pkgconf
+  python
+)
+optdepends=(
+  'labwc: preferred headless Wayland car display'
+  'sway: Wayland car display fallback'
+  'wlr-randr: set HEADLESS-1 mode'
+  'grim: car-display screenshots'
+  'wf-recorder: fast H.264 capture'
+  'networkmanager: join the head-unit Wi-Fi for wireless Android Auto'
+  'gnome-maps: Maps tile on the car viewport'
+  'omaphone: Phone tile on the car viewport'
+  'omamessages: Messages tile on the car viewport'
+)
+options=('!debug' '!lto' '!strip')
+source=("linux-auto-$pkgver.tar.gz::https://github.com/waynenilsen/linux-auto/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "linux-auto-$pkgver"
+  if ! command -v blood >/dev/null 2>&1; then
+    ./tools/fetch-blood.sh "$srcdir/blood-root"
+  fi
+}
+
+build() {
+  cd "linux-auto-$pkgver"
+  if ! command -v blood >/dev/null 2>&1; then
+    export PATH="$srcdir/blood-root/bin:$PATH"
+  fi
+  make PREFIX=/usr cli lib
+}
+
+check() {
+  cd "linux-auto-$pkgver"
+  PYTHONPATH=ui python3 -m unittest discover -s tests/ui -t . -p 'test_*.py'
+}
+
+package() {
+  cd "linux-auto-$pkgver"
+  make PREFIX=/usr DESTDIR="$pkgdir" install
+}
