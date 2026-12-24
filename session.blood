@@ -8,6 +8,9 @@ pub struct Error {
 pub const ERR_PROTO: u16 = 1
 pub const ERR_TLS: u16 = 2
 pub const ERR_AUTH: u16 = 3
+pub const ERR_TLS_BAD_CERT: u16 = 4
+pub const ERR_TLS_CLOCK: u16 = 5
+pub const ERR_TLS_DROP: u16 = 6
 
 pub const ST_VERSION: u8 = 0
 pub const ST_HANDSHAKE: u8 = 1
@@ -59,12 +62,49 @@ pub struct Phone {
     pub rotary: i32
     pub rotary_count: u32
     pub last_error: u16
+    pub tls_alert: i32
+    pub auth_status: i32
     pub label: str
     pub device_name: str
 }
 
+pub fn classify_alert(alert: i32) -> u16 {
+    if alert == linux_auto.tls.ALERT_BAD_CERTIFICATE || alert == linux_auto.tls.ALERT_UNSUPPORTED_CERTIFICATE || alert == linux_auto.tls.ALERT_CERTIFICATE_UNKNOWN || alert == linux_auto.tls.ALERT_UNKNOWN_CA || alert == linux_auto.tls.ALERT_CERTIFICATE_REVOKED {
+        ERR_TLS_BAD_CERT
+    } else if alert == linux_auto.tls.ALERT_CERTIFICATE_EXPIRED {
+        ERR_TLS_CLOCK
+    } else if alert == 0 {
+        ERR_TLS_DROP
+    } else {
+        ERR_TLS_DROP
+    }
+}
+
+pub fn classify_auth(status: i32) -> u16 {
+    if status == -3 { ERR_TLS_BAD_CERT } else { ERR_AUTH }
+}
+
+pub fn failure_hint(p: Phone) -> str {
+    if p.last_error == ERR_TLS_BAD_CERT || p.auth_status == -3 {
+        let alert = linux_auto.tls.alert_name(p.tls_alert)
+        "head unit refused the phone certificate (TLS alert $alert / AAP status ${p.auth_status}). Import a production identity: linux-auto cert import --cert <cert.pem> --key <key.pem>. See linux-auto cert status."
+    } else if p.last_error == ERR_TLS_CLOCK || p.tls_alert == linux_auto.tls.ALERT_CERTIFICATE_EXPIRED {
+        "TLS certificate_expired / not_yet_valid: check the system clock, or pass --allow-expired-cert if the head unit does not enforce expiry. See linux-auto cert status."
+    } else if p.last_error == ERR_TLS || p.last_error == ERR_TLS_DROP {
+        "TLS transport dropped during handshake. See linux-auto cert status or linux-auto cert import --cert <cert.pem> --key <key.pem>."
+    } else if p.last_error == ERR_AUTH {
+        "head unit rejected TLS authentication (AAP AUTH_COMPLETE status ${p.auth_status}). See linux-auto cert status."
+    } else {
+        "session failed. See linux-auto cert status."
+    }
+}
+
 pub fn Phone.open(cert: [u8], key: [u8]) -> Phone needs { linux_auto.tls.Native } fails { linux_auto.tls.Error } {
-    let tls = linux_auto.tls.open(false, cert, key)?
+    Phone.open_ca(cert, key, [])?
+}
+
+pub fn Phone.open_ca(cert: [u8], key: [u8], ca: [u8]) -> Phone needs { linux_auto.tls.Native } fails { linux_auto.tls.Error } {
+    let tls = linux_auto.tls.open_ca(false, cert, key, ca)?
     Phone {
         tls_id: tls.id,
         state: ST_VERSION,
@@ -107,6 +147,8 @@ pub fn Phone.open(cert: [u8], key: [u8]) -> Phone needs { linux_auto.tls.Native 
         rotary: 0,
         rotary_count: 0,
         last_error: 0,
+        tls_alert: 0,
+        auth_status: 0,
         label: "linux-auto",
         device_name: "Linux Auto",
     }
@@ -125,6 +167,7 @@ fn queue_plain(mut p: Phone, channel: u8, control: bool, encrypted: bool, plain:
     for chunk in chunks {
         let payload = if encrypted {
             linux_auto.tls.encrypt(tls_of(p), chunk.1.view_of()) ?? {
+                p.last_error = ERR_TLS
                 fail Error { code: ERR_TLS }
             }
         } else {
@@ -292,7 +335,9 @@ fn handle(mut p: Phone, msg: linux_auto.frame.Message) -> () needs { linux_auto.
             },
             linux_auto.ids.ENCAPSULATED_SSL => {
                 let out = linux_auto.tls.handshake(tls_of(p), msg.body.view_of()) ?? {
-                    fail Error { code: ERR_TLS }
+                    p.tls_alert = linux_auto.tls.last_alert(tls_of(p))
+                    p.last_error = classify_alert(p.tls_alert)
+                    fail Error { code: p.last_error }
                 }
                 if out.len() > 0 {
                     send_msg(mut p, 0, false, linux_auto.ids.ENCAPSULATED_SSL, out.view_of())?
@@ -301,7 +346,11 @@ fn handle(mut p: Phone, msg: linux_auto.frame.Message) -> () needs { linux_auto.
             },
             linux_auto.ids.AUTH_COMPLETE => {
                 let status = linux_auto.proto_aap.decode_auth(msg.body.view_of()) ?? 0
-                if status != 0 { fail Error { code: ERR_AUTH } }
+                p.auth_status = status
+                if status != 0 {
+                    p.last_error = classify_auth(status)
+                    fail Error { code: p.last_error }
+                }
                 p.tls_up = true
                 p.state = ST_DISCOVERY
                 let req = linux_auto.proto_aap.encode_discovery_request(linux_auto.proto_aap.DiscoveryRequest {
@@ -368,6 +417,7 @@ pub fn Phone.on_bytes(mut p: Phone, chunk: [u8]) -> () needs { linux_auto.tls.Na
         let plain = if linux_auto.frame.is_encrypted(flags) {
             if !p.tls_up && !linux_auto.tls.done(tls_of(p)) { continue }
             linux_auto.tls.decrypt(tls_of(p), raw.view_of()) ?? {
+                p.last_error = ERR_TLS
                 fail Error { code: ERR_TLS }
             }
         } else {

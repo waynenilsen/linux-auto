@@ -8,7 +8,7 @@ fn say(text: str) needs { std.sys.Stdio } {
 fn usage() needs { std.sys.Stdio } {
     say("linux-auto — Android Auto phone for Linux, written in Blood")
     say("usage:")
-    say("  linux-auto listen [--port 5277] [--no-display]")
+    say("  linux-auto listen [--port 5277] [--no-display] [--cert-mode self-signed|custom]")
     say("  linux-auto connect --host IP [--port 5277] [--no-display]")
     say("  linux-auto usb [--mode auto|accessory|gadget] [--no-display]")
     say("  linux-auto usb-status")
@@ -18,11 +18,18 @@ fn usage() needs { std.sys.Stdio } {
     say("  linux-auto loopback [--no-display] [--shots DIR]")
     say("  linux-auto demo [--shots DIR]")
     say("  linux-auto hu-sim [--host 127.0.0.1] [--port 5277]")
+    say("  linux-auto cert import --cert <cert.pem> --key <key.pem> [--ca <ca.pem>]")
+    say("  linux-auto cert status")
+    say("  linux-auto cert clear")
+    say("TLS identity flags (listen/usb/wireless/connect/loopback):")
+    say("  --cert-mode self-signed|custom   default self-signed; custom uses imported certs")
+    say("  --cert PATH --key PATH [--ca PATH]   one-off identity (implies custom)")
+    say("  --allow-expired-cert             accept an expired custom certificate")
     say("Desktop head units connect to the phone on TCP 5277. For ADB:")
     say("  adb forward tcp:5277 tcp:5277")
 }
 
-fn arg_value(args: Vec<str>, name: str) -> str {
+pub fn arg_value(args: Vec<str>, name: str) -> str {
     let i: u64 = 0
     while i + 1 < args.len() {
         if args[i] == name { return args[i + 1].clone() }
@@ -31,7 +38,7 @@ fn arg_value(args: Vec<str>, name: str) -> str {
     ""
 }
 
-fn has_flag(args: Vec<str>, name: str) -> bool {
+pub fn has_flag(args: Vec<str>, name: str) -> bool {
     for a in args {
         if a == name { return true }
     }
@@ -44,15 +51,24 @@ fn parse_port(text: str, fallback: u16) -> u16 {
     if n > 65535 { fallback } else { n.to_u16() }
 }
 
-fn options_from(args: Vec<str>) -> linux_auto.daemon.Options {
+pub fn options_from(args: Vec<str>) -> linux_auto.daemon.Options {
     let opt = linux_auto.daemon.Options.defaults()
     opt.display = !has_flag(args, "--no-display")
     let cert = arg_value(args, "--cert")
     let key = arg_value(args, "--key")
+    let ca = arg_value(args, "--ca")
     if !cert.is_empty() { opt.cert = cert }
     if !key.is_empty() { opt.key = key }
+    if !ca.is_empty() { opt.ca = ca }
     let dir = arg_value(args, "--cert-dir")
     if !dir.is_empty() { opt.cert_dir = dir }
+    let mode = arg_value(args, "--cert-mode")
+    if mode == "custom" || mode == "self-signed" {
+        opt.cert_mode = mode
+    } else if !opt.cert.is_empty() && !opt.key.is_empty() {
+        opt.cert_mode = "custom"
+    }
+    opt.allow_expired = has_flag(args, "--allow-expired-cert")
     opt
 }
 
@@ -67,6 +83,13 @@ pub fn main() -> u8 {
         if cmd == "help" || cmd == "--help" || cmd == "-h" {
             usage()
             return 0
+        }
+        if cmd == "cert" {
+            if args.len() < 2 {
+                say("usage: linux-auto cert import|status|clear")
+                return 1
+            }
+            return linux_auto.certs.run_cli(args[1].clone(), args)
         }
         let opt = options_from(args)
         let result = try {

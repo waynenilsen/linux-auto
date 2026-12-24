@@ -1,14 +1,55 @@
 namespace linux_auto.certs
 
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+pub const ERR_IO: u16 = 1
+pub const ERR_BAD_CERT: u16 = 2
+pub const ERR_BAD_KEY: u16 = 3
+pub const ERR_MISMATCH: u16 = 4
+pub const ERR_BAD_CA: u16 = 5
+pub const ERR_EXPIRED: u16 = 6
+pub const ERR_NOT_YET: u16 = 7
+pub const ERR_MISSING: u16 = 8
+pub const ERR_USAGE: u16 = 9
+
+pub const WARN_DAYS: i64 = 14
+
 pub struct Identity {
     pub cert_pem: Vec<u8>
     pub key_pem: Vec<u8>
+    pub ca_pem: Vec<u8>
+}
+
+pub struct Report {
+    pub subject: str
+    pub issuer: str
+    pub not_before: str
+    pub not_after: str
+    pub days_remaining: i64
+    pub key_match: bool
+    pub expired: bool
+    pub not_yet_valid: bool
 }
 
 pub fn load(cert_path: str, key_path: str) -> Identity needs { std.sys.Fs } fails { std.sys.IoError } {
+    load_ca(cert_path, key_path, "")?
+}
+
+pub fn load_ca(cert_path: str, key_path: str, ca_path: str) -> Identity needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ca: Vec<u8> = if ca_path.is_empty() {
+        []
+    } else if std.sys.Fs.exists(ca_path)? {
+        std.sys.Fs.read(ca_path)?
+    } else {
+        []
+    }
     Identity {
         cert_pem: std.sys.Fs.read(cert_path)?,
         key_pem: std.sys.Fs.read(key_path)?,
+        ca_pem: ca,
     }
 }
 
@@ -38,4 +79,254 @@ pub fn ensure(cert_path: str, key_path: str, dir: str) -> Identity needs { std.s
         return load(cert_path, key_path)?
     }
     generate(dir, "linux-auto")?
+}
+
+/// XDG config store: `$XDG_CONFIG_HOME/linux-auto/certs` or `~/.config/linux-auto/certs`.
+pub fn store_path(xdg_config: str, home: str) -> str {
+    if !xdg_config.is_empty() {
+        return std.path.join(xdg_config, "linux-auto/certs")
+    }
+    let base = if home.is_empty() { "/tmp" } else { home }
+    std.path.join(base, ".config/linux-auto/certs")
+}
+
+pub fn store_dir() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    store_path(xdg, home)
+}
+
+pub fn cert_file(store: str) -> str { std.path.join(store, "cert.pem") }
+pub fn key_file(store: str) -> str { std.path.join(store, "key.pem") }
+pub fn ca_file(store: str) -> str { std.path.join(store, "ca.pem") }
+
+pub fn error_text(code: u16) -> str {
+    if code == ERR_BAD_CERT { "failed to parse certificate PEM" }
+    else if code == ERR_BAD_KEY { "failed to parse private key PEM" }
+    else if code == ERR_MISMATCH { "private key does not match certificate" }
+    else if code == ERR_BAD_CA { "failed to parse CA bundle PEM" }
+    else if code == ERR_EXPIRED { "certificate is expired (pass --allow-expired-cert to use it anyway; some head units do not enforce expiry)" }
+    else if code == ERR_NOT_YET { "certificate is not yet valid (check the system clock)" }
+    else if code == ERR_MISSING { "no imported certificate; run linux-auto cert import --cert <cert.pem> --key <key.pem>" }
+    else if code == ERR_USAGE { "usage: linux-auto cert import --cert <cert.pem> --key <key.pem> [--ca <ca.pem>] [--allow-expired-cert]" }
+    else { "failed to read or write certificate files" }
+}
+
+fn inspect_code(n: i32) -> u16 {
+    if n == -1 { ERR_BAD_CERT }
+    else if n == -2 { ERR_BAD_KEY }
+    else if n == -4 { ERR_BAD_CA }
+    else { ERR_IO }
+}
+
+fn parse_flag(text: str) -> bool {
+    text == "1"
+}
+
+pub fn inspect(cert_pem: [u8], key_pem: [u8], ca_pem: [u8]) -> Report needs { linux_auto.tls.Native } fails { Error } {
+    let buf = std.bytes.Bytes.zeroed(4096)
+    let n = linux_auto.tls.Native.aap_cert_inspect(cert_pem, key_pem, ca_pem, mut buf.slice_mut(0, 4096))
+    if n < 0 { fail Error { code: inspect_code(n) } }
+    let text = std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? { fail Error { code: ERR_IO } }
+    let parts = text.split("\n")
+    if parts.len() < 8 { fail Error { code: ERR_IO } }
+    let days = std.num.parse_i64(parts[4]) ?? 0
+    Report {
+        subject: parts[0].clone(),
+        issuer: parts[1].clone(),
+        not_before: parts[2].clone(),
+        not_after: parts[3].clone(),
+        days_remaining: days,
+        key_match: parse_flag(parts[5]),
+        expired: parse_flag(parts[6]),
+        not_yet_valid: parse_flag(parts[7]),
+    }
+}
+
+pub fn inspect_files(cert_path: str, key_path: str, ca_path: str) -> Report needs { std.sys.Fs, linux_auto.tls.Native } fails { Error, std.sys.IoError } {
+    let id = load_ca(cert_path, key_path, ca_path)?
+    inspect(id.cert_pem.view_of(), id.key_pem.view_of(), id.ca_pem.view_of())?
+}
+
+pub fn accept(report: Report, allow_expired: bool) -> () fails { Error } {
+    if !report.key_match { fail Error { code: ERR_MISMATCH } }
+    if report.not_yet_valid { fail Error { code: ERR_NOT_YET } }
+    if report.expired && !allow_expired { fail Error { code: ERR_EXPIRED } }
+}
+
+fn replace_file(path: str, bytes: [u8]) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp = "$path.tmp"
+    if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove(tmp)? }
+    std.sys.Fs.write(tmp, bytes.to_vec())?
+    std.sys.Fs.rename(tmp, path)?
+}
+
+fn remove_if_present(path: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+}
+
+pub fn imported(store: str) -> bool needs { std.sys.Fs } {
+    let cert = cert_file(store)
+    let key = key_file(store)
+    (std.sys.Fs.exists(cert) ?? false) && (std.sys.Fs.exists(key) ?? false)
+}
+
+pub fn import_into(store: str, cert_path: str, key_path: str, ca_path: str, allow_expired: bool) -> Report needs { std.sys.Fs, linux_auto.tls.Native } fails { Error, std.sys.IoError } {
+    if cert_path.is_empty() || key_path.is_empty() { fail Error { code: ERR_USAGE } }
+    let id = load_ca(cert_path, key_path, ca_path)?
+    let report = inspect(id.cert_pem.view_of(), id.key_pem.view_of(), id.ca_pem.view_of())?
+    accept(report, allow_expired)?
+    std.sys.Fs.make_dir_all(store)?
+    replace_file(cert_file(store), id.cert_pem.view_of())?
+    replace_file(key_file(store), id.key_pem.view_of())?
+    if id.ca_pem.len() > 0 {
+        replace_file(ca_file(store), id.ca_pem.view_of())?
+    } else {
+        remove_if_present(ca_file(store))?
+    }
+    report
+}
+
+pub fn load_store(store: str) -> Identity needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if !imported(store) { fail Error { code: ERR_MISSING } }
+    let ca = ca_file(store)
+    let ca_path = if std.sys.Fs.exists(ca)? { ca } else { "" }
+    load_ca(cert_file(store), key_file(store), ca_path)?
+}
+
+pub fn clear_store(store: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    remove_if_present(cert_file(store))?
+    remove_if_present(key_file(store))?
+    remove_if_present(ca_file(store))?
+    let cert_tmp = "${cert_file(store)}.tmp"
+    let key_tmp = "${key_file(store)}.tmp"
+    let ca_tmp = "${ca_file(store)}.tmp"
+    remove_if_present(cert_tmp)?
+    remove_if_present(key_tmp)?
+    remove_if_present(ca_tmp)?
+}
+
+pub fn key_mode(store: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(key_file(store))?
+    st.mode & 511u16
+}
+
+pub fn status_lines(store: str, runtime_mode: str) -> Vec<str> needs { std.sys.Fs, linux_auto.tls.Native } {
+    let lines: Vec<str> = []
+    let have = imported(store)
+    lines.push("mode: $runtime_mode")
+    if !have {
+        lines.push("imported: no")
+        lines.push("cert: (none; default self-signed identity is generated at runtime)")
+        lines.push("hint: production cars need linux-auto cert import --cert <cert.pem> --key <key.pem>")
+        return lines
+    }
+    lines.push("imported: yes")
+    let cert = cert_file(store)
+    let key = key_file(store)
+    let ca = ca_file(store)
+    lines.push("cert: $cert")
+    lines.push("key: $key")
+    let has_ca = std.sys.Fs.exists(ca) ?? false
+    if has_ca { lines.push("ca: $ca") } else { lines.push("ca: (none)") }
+    let mode = key_mode(store) ?? 0u16
+    let mode_s = if mode == 384u16 { "0600" } else { "$mode" }
+    lines.push("key mode: $mode_s")
+    let report = try {
+        inspect_files(cert, key, if has_ca { ca } else { "" })?
+    } catch {
+        Error { code } => {
+            lines.push("error: ${error_text(code)}")
+            return lines
+        },
+        std.sys.IoError { .. } => {
+            lines.push("error: failed to read imported certificate files")
+            return lines
+        },
+    }
+    lines.push("subject: ${report.subject}")
+    lines.push("issuer: ${report.issuer}")
+    lines.push("notBefore: ${report.not_before}")
+    lines.push("notAfter: ${report.not_after}")
+    lines.push("days remaining: ${report.days_remaining}")
+    let match_s = if report.key_match { "yes" } else { "no" }
+    lines.push("key match: $match_s")
+    if report.expired {
+        lines.push("warning: certificate is expired (some head units do not enforce expiry; pass --allow-expired-cert)")
+    } else if report.not_yet_valid {
+        lines.push("warning: certificate is not yet valid (system clock mismatch)")
+    } else if report.days_remaining <= WARN_DAYS {
+        lines.push("warning: certificate expires within 14 days")
+    }
+    if runtime_mode == "self-signed" {
+        lines.push("hint: pass --cert-mode custom (or --cert/--key) to present the imported identity")
+    }
+    lines
+}
+
+fn say(text: str) needs { std.sys.Stdio } {
+    let line = "$text\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line).view_of()) ?? ()
+}
+
+fn arg_value(args: Vec<str>, name: str) -> str {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == name { return args[i + 1].clone() }
+        i += 1
+    }
+    ""
+}
+
+fn has_flag(args: Vec<str>, name: str) -> bool {
+    for a in args {
+        if a == name { return true }
+    }
+    false
+}
+
+pub fn run_cli(sub: str, args: Vec<str>) -> u8 needs { std.sys.Host, linux_auto.tls.Native } {
+    let store = store_dir()
+    let result = try {
+        if sub == "import" {
+            let cert = arg_value(args, "--cert")
+            let key = arg_value(args, "--key")
+            let ca = arg_value(args, "--ca")
+            let allow = has_flag(args, "--allow-expired-cert")
+            if cert.is_empty() || key.is_empty() { fail Error { code: ERR_USAGE } }
+            let report = import_into(store, cert, key, ca, allow)?
+            say("imported ${report.subject} into $store")
+            say("notAfter ${report.not_after} (${report.days_remaining} days remaining)")
+            if report.days_remaining <= WARN_DAYS && !report.expired {
+                say("warning: certificate expires within 14 days")
+            }
+            if report.expired {
+                say("warning: certificate is expired; installed because --allow-expired-cert was passed")
+            }
+            say("use --cert-mode custom (or --cert/--key) on listen/usb/wireless to present it")
+        } else if sub == "status" {
+            let lines = status_lines(store, "self-signed")
+            for line in lines { say(line) }
+        } else if sub == "clear" {
+            clear_store(store)?
+            say("cleared imported certificates; runtime falls back to self-signed mode")
+        } else if sub == "help" || sub == "--help" {
+            say("linux-auto cert import --cert <cert.pem> --key <key.pem> [--ca <ca.pem>] [--allow-expired-cert]")
+            say("linux-auto cert status")
+            say("linux-auto cert clear")
+        } else {
+            fail Error { code: ERR_USAGE }
+        }
+        0
+    } catch {
+        Error { code } => {
+            say("error: ${error_text(code)}")
+            1
+        },
+        std.sys.IoError { .. } => {
+            say("error: ${error_text(ERR_IO)}")
+            1
+        },
+    }
+    result
 }

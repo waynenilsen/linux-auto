@@ -1,0 +1,304 @@
+namespace linux_auto.cert_tests
+
+fn store_of(dir: str) -> str {
+    std.path.join(dir, "store")
+}
+
+fn write_bytes(path: str, bytes: [u8]) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, bytes.to_vec())?
+}
+
+fn expect_code(got: linux_auto.certs.Error, want: u16) {
+    assert got.code == want
+}
+
+test "xdg store path prefers XDG_CONFIG_HOME then HOME" {
+    assert linux_auto.certs.store_path("/xdg", "/home/me") == "/xdg/linux-auto/certs"
+    assert linux_auto.certs.store_path("", "/home/me") == "/home/me/.config/linux-auto/certs"
+    assert linux_auto.certs.store_path("", "") == "/tmp/.config/linux-auto/certs"
+}
+
+test "session flags parse cert mode paths and allow-expired" {
+    let def = linux_auto.options_from(["listen", "--port", "5277"])
+    assert def.cert_mode == "self-signed"
+    assert def.cert == ""
+    assert def.key == ""
+    assert def.ca == ""
+    assert !def.allow_expired
+
+    let custom = linux_auto.options_from(["listen", "--cert-mode", "custom"])
+    assert custom.cert_mode == "custom"
+
+    let one_off = linux_auto.options_from(["usb", "--cert", "a.pem", "--key", "b.pem", "--ca", "c.pem"])
+    assert one_off.cert_mode == "custom"
+    assert one_off.cert == "a.pem"
+    assert one_off.key == "b.pem"
+    assert one_off.ca == "c.pem"
+
+    let expired = linux_auto.options_from(["wireless", "--cert-mode", "self-signed", "--allow-expired-cert"])
+    assert expired.cert_mode == "self-signed"
+    assert expired.allow_expired
+}
+
+test "valid import status clear and 0600 key mode" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-cert-ok")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let _id = linux_auto.certs.generate(dir.path(), "imported-phone")?
+        let cert = std.path.join(dir.path(), "phone-cert.pem")
+        let key = std.path.join(dir.path(), "phone-key.pem")
+        let store = store_of(dir.path())
+        let report = linux_auto.certs.import_into(store, cert, key, "", false)?
+        assert report.key_match
+        assert !report.expired
+        assert report.subject.contains("imported-phone")
+        assert linux_auto.certs.imported(store)
+        let mode = linux_auto.certs.key_mode(store)?
+        assert mode == 384u16
+        let lines = linux_auto.certs.status_lines(store, "self-signed")
+        let blob = std.text.join(lines, "\n")
+        assert blob.contains("mode: self-signed")
+        assert blob.contains("imported: yes")
+        assert blob.contains("key match: yes")
+        assert blob.contains("subject:")
+        assert blob.contains("notBefore:")
+        assert blob.contains("notAfter:")
+        assert blob.contains("--cert-mode custom")
+        linux_auto.certs.clear_store(store)?
+        assert !linux_auto.certs.imported(store)
+        let cleared = linux_auto.certs.status_lines(store, "self-signed")
+        assert std.text.join(cleared, "\n").contains("imported: no")
+    }
+}
+
+test "mismatched cert and key are rejected" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-cert-mismatch")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let a = linux_auto.certs.generate(std.path.join(dir.path(), "a"), "alice")?
+        let b = linux_auto.certs.generate(std.path.join(dir.path(), "b"), "bob")?
+        let report = linux_auto.certs.inspect(a.cert_pem.view_of(), b.key_pem.view_of(), [])?
+        assert !report.key_match
+        let err = try {
+            linux_auto.certs.accept(report, false)?
+            linux_auto.certs.Error { code: 0 }
+        } catch {
+            linux_auto.certs.Error { code } => linux_auto.certs.Error { code },
+        }
+        expect_code(err, linux_auto.certs.ERR_MISMATCH)
+
+        let mixed_cert = std.path.join(dir.path(), "mix-cert.pem")
+        let mixed_key = std.path.join(dir.path(), "mix-key.pem")
+        write_bytes(mixed_cert, a.cert_pem.view_of())?
+        write_bytes(mixed_key, b.key_pem.view_of())?
+        let store = store_of(dir.path())
+        let imported = try {
+            linux_auto.certs.import_into(store, mixed_cert, mixed_key, "", false)?
+            linux_auto.certs.Error { code: 0 }
+        } catch {
+            linux_auto.certs.Error { code } => linux_auto.certs.Error { code },
+            std.sys.IoError { .. } => linux_auto.certs.Error { code: linux_auto.certs.ERR_IO },
+        }
+        expect_code(imported, linux_auto.certs.ERR_MISMATCH)
+        assert !linux_auto.certs.imported(store)
+    }
+}
+
+test "corrupted PEM is rejected" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-cert-bad")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let cert = std.path.join(dir.path(), "bad-cert.pem")
+        let key = std.path.join(dir.path(), "bad-key.pem")
+        std.sys.write_text(cert, "this is not a certificate\n")?
+        std.sys.write_text(key, "this is not a key\n")?
+        let err = try {
+            let _ = linux_auto.certs.inspect_files(cert, key, "")?
+            linux_auto.certs.Error { code: 0 }
+        } catch {
+            linux_auto.certs.Error { code } => linux_auto.certs.Error { code },
+            std.sys.IoError { .. } => linux_auto.certs.Error { code: linux_auto.certs.ERR_IO },
+        }
+        assert err.code == linux_auto.certs.ERR_BAD_CERT || err.code == linux_auto.certs.ERR_BAD_KEY
+    }
+}
+
+fn stamp(d: std.time.Date) -> str {
+    "${std.time.format_date(d).replace("-", "")}000000Z"
+}
+
+fn run_ok(program: str, move args: Vec<str>) -> () needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    cmd.args = args
+    cmd.stdout = .Null
+    cmd.stderr = .Capture
+    let _ = std.sys.Process.run(cmd)?
+}
+
+fn generate_dated(dir: str, cn: str, start: str, end: str) -> linux_auto.certs.Identity needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.make_dir_all(std.path.join(dir, "newcerts"))?
+    std.sys.write_text(std.path.join(dir, "index.txt"), "")?
+    std.sys.write_text(std.path.join(dir, "serial"), "1000\n")?
+    let cfg = std.path.join(dir, "openssl.cnf")
+    let ca_cert = std.path.join(dir, "ca-cert.pem")
+    let ca_key = std.path.join(dir, "ca-key.pem")
+    let body = "[ ca ]\ndefault_ca = CA_default\n[ CA_default ]\ndir = $dir\ndatabase = $dir/index.txt\nserial = $dir/serial\nnew_certs_dir = $dir/newcerts\ncertificate = $ca_cert\nprivate_key = $ca_key\ndefault_md = sha256\npolicy = policy_any\nx509_extensions = usr_cert\nunique_subject = no\n[ policy_any ]\ncommonName = supplied\n[ usr_cert ]\nbasicConstraints = CA:FALSE\n"
+    std.sys.write_text(cfg, body)?
+    run_ok("openssl", move [
+        "req", "-x509", "-newkey", "rsa:2048", "-sha256", "-days", "3650", "-nodes",
+        "-subj", "/CN=$cn-ca", "-keyout", ca_key.clone(), "-out", ca_cert.clone(),
+    ])?
+    let leaf_key = std.path.join(dir, "phone-key.pem")
+    let csr = std.path.join(dir, "leaf.csr")
+    run_ok("openssl", move [
+        "req", "-newkey", "rsa:2048", "-nodes", "-keyout", leaf_key.clone(),
+        "-out", csr.clone(), "-subj", "/CN=$cn",
+    ])?
+    let leaf = std.path.join(dir, "phone-cert.pem")
+    run_ok("openssl", move [
+        "ca", "-batch", "-config", cfg.clone(), "-in", csr.clone(), "-out", leaf.clone(),
+        "-startdate", start.clone(), "-enddate", end.clone(),
+    ])?
+    linux_auto.certs.load_ca(leaf, leaf_key, ca_cert)?
+}
+
+test "expired cert is refused unless allow-expired-cert" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-cert-exp")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let id = generate_dated(dir.path(), "expired-phone", "20190101000000Z", "20190102000000Z")?
+        let report = linux_auto.certs.inspect(id.cert_pem.view_of(), id.key_pem.view_of(), id.ca_pem.view_of())?
+        assert report.expired
+        let refused = try {
+            linux_auto.certs.accept(report, false)?
+            linux_auto.certs.Error { code: 0 }
+        } catch {
+            linux_auto.certs.Error { code } => linux_auto.certs.Error { code },
+        }
+        expect_code(refused, linux_auto.certs.ERR_EXPIRED)
+        linux_auto.certs.accept(report, true)?
+
+        let cert = std.path.join(dir.path(), "phone-cert.pem")
+        let key = std.path.join(dir.path(), "phone-key.pem")
+        let ca = std.path.join(dir.path(), "ca-cert.pem")
+        let store = store_of(dir.path())
+        let no = try {
+            linux_auto.certs.import_into(store, cert, key, ca, false)?
+            linux_auto.certs.Error { code: 0 }
+        } catch {
+            linux_auto.certs.Error { code } => linux_auto.certs.Error { code },
+            std.sys.IoError { .. } => linux_auto.certs.Error { code: linux_auto.certs.ERR_IO },
+        }
+        expect_code(no, linux_auto.certs.ERR_EXPIRED)
+        let report2 = linux_auto.certs.import_into(store, cert, key, ca, true)?
+        assert report2.expired
+        let blob = std.text.join(linux_auto.certs.status_lines(store, "custom"), "\n")
+        assert blob.contains("expired")
+        assert blob.contains("ca:")
+    }
+}
+
+test "status warns when the cert expires within 14 days" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-cert-soon")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let rfc = std.time.format_rfc3339(std.sys.Clock.wall())
+        let today = std.time.parse_date(rfc[0..10])?
+        let start = stamp(std.time.add_days(today, -2))
+        let end = stamp(std.time.add_days(today, 7))
+        let _ = generate_dated(dir.path(), "soon-phone", start, end)?
+        let cert = std.path.join(dir.path(), "phone-cert.pem")
+        let key = std.path.join(dir.path(), "phone-key.pem")
+        let store = store_of(dir.path())
+        let report = linux_auto.certs.import_into(store, cert, key, "", false)?
+        assert !report.expired
+        assert report.days_remaining <= linux_auto.certs.WARN_DAYS
+        let blob = std.text.join(linux_auto.certs.status_lines(store, "custom"), "\n")
+        assert blob.contains("expires within 14 days")
+    }
+}
+
+test "tls handshake classifies bad_certificate and unknown_ca alerts" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-cert-alert")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let id = linux_auto.certs.generate(dir.path(), "alert-phone")?
+        let s = linux_auto.tls.open(false, id.cert_pem.view_of(), id.key_pem.view_of())?
+        let alert: Vec<u8> = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 42]
+        let _ = try {
+            linux_auto.tls.handshake(s, alert.view_of())?
+            true
+        } catch {
+            linux_auto.tls.Error { .. } => false,
+        }
+        assert linux_auto.tls.last_alert(s) == linux_auto.tls.ALERT_BAD_CERTIFICATE
+        assert linux_auto.session.classify_alert(linux_auto.tls.ALERT_BAD_CERTIFICATE) == linux_auto.session.ERR_TLS_BAD_CERT
+        assert linux_auto.session.classify_alert(linux_auto.tls.ALERT_UNKNOWN_CA) == linux_auto.session.ERR_TLS_BAD_CERT
+        assert linux_auto.session.classify_alert(linux_auto.tls.ALERT_CERTIFICATE_EXPIRED) == linux_auto.session.ERR_TLS_CLOCK
+        linux_auto.tls.close(s)
+
+        let s2 = linux_auto.tls.open(false, id.cert_pem.view_of(), id.key_pem.view_of())?
+        let ca_alert: Vec<u8> = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 48]
+        let _ = try {
+            linux_auto.tls.handshake(s2, ca_alert.view_of())?
+            true
+        } catch {
+            linux_auto.tls.Error { .. } => false,
+        }
+        assert linux_auto.tls.last_alert(s2) == linux_auto.tls.ALERT_UNKNOWN_CA
+        linux_auto.tls.close(s2)
+    }
+}
+
+test "aap auth status -3 is a head-unit certificate refusal" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-cert-auth")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let id = linux_auto.certs.generate(dir.path(), "auth-phone")?
+        let phone = linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of())?
+        let body = linux_auto.proto_aap.encode_auth(-3)
+        let plain = linux_auto.frame.plaintext(linux_auto.ids.AUTH_COMPLETE, body.view_of())
+        let wire = linux_auto.frame.encode_plain(0, false, false, plain.view_of())
+        let err = try {
+            linux_auto.session.Phone.on_bytes(mut phone, wire.view_of())?
+            linux_auto.session.Error { code: 0 }
+        } catch {
+            linux_auto.session.Error { code } => linux_auto.session.Error { code },
+        }
+        assert err.code == linux_auto.session.ERR_TLS_BAD_CERT
+        assert phone.auth_status == -3
+        let hint = linux_auto.session.failure_hint(phone)
+        assert hint.contains("cert import")
+        assert hint.contains("cert status")
+        linux_auto.session.Phone.close(phone)
+    }
+}
+
+test "aap mutual-tls loopback uses an imported custom cert" {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-cert-loop")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let _ = linux_auto.certs.generate(dir.path(), "custom-loop")?
+        let cert = std.path.join(dir.path(), "phone-cert.pem")
+        let key = std.path.join(dir.path(), "phone-key.pem")
+        let store = store_of(dir.path())
+        let _ = linux_auto.certs.import_into(store, cert, key, "", false)?
+        let opt = linux_auto.daemon.Options.defaults()
+        opt.display = false
+        opt.cert_mode = "custom"
+        opt.cert = linux_auto.certs.cert_file(store)
+        opt.key = linux_auto.certs.key_file(store)
+        opt.cert_dir = std.path.join(dir.path(), "runtime")
+        linux_auto.daemon.loopback(opt, "")?
+    }
+}
+
+test "cert cli import without paths is a usage error" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let code = linux_auto.certs.run_cli("import", ["cert", "import"])
+        assert code == 1
+        let help = linux_auto.certs.run_cli("help", ["cert", "help"])
+        assert help == 0
+    }
+}

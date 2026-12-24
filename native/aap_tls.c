@@ -2,11 +2,14 @@
 // Blood's pkg/tls speaks TLS 1.3 only and has no client-certificate auth, while
 // AAP carries TLS 1.2 records inside control messages and encrypts each frame
 // as its own TLS record. OpenSSL supplies that missing protocol surface.
+#include <openssl/asn1.h>
 #include <openssl/bio.h>
 #include <openssl/err.h>
+#include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -19,6 +22,7 @@ typedef struct {
     BIO *wbio;
     int used;
     int done;
+    int last_alert;
 } AapTls;
 
 static AapTls slots[AAP_TLS_SLOTS];
@@ -69,6 +73,176 @@ static int load_pem_identity(SSL_CTX *ctx, const uint8_t *cert, size_t cert_len,
     return 0;
 }
 
+static int load_ca_bundle(SSL_CTX *ctx, const uint8_t *ca, size_t ca_len) {
+    if (!ca || ca_len == 0) return 0;
+    BIO *bio = BIO_new_mem_buf(ca, (int)ca_len);
+    if (!bio) return -1;
+    int loaded = 0;
+    for (;;) {
+        X509 *x = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+        if (!x) break;
+        X509_STORE *store = SSL_CTX_get_cert_store(ctx);
+        if (store) X509_STORE_add_cert(store, x);
+        if (SSL_CTX_add_extra_chain_cert(ctx, x) != 1) {
+            X509_free(x);
+            BIO_free(bio);
+            return -1;
+        }
+        loaded++;
+    }
+    BIO_free(bio);
+    return loaded > 0 ? 0 : -1;
+}
+
+static void on_info(const SSL *ssl, int where, int ret) {
+    if ((where & SSL_CB_ALERT) == 0) return;
+    int desc = ret & 0xff;
+    for (int i = 0; i < AAP_TLS_SLOTS; i++) {
+        if (slots[i].used && slots[i].ssl == ssl) {
+            // Incoming TLS alert records are the peer's verdict; keep them.
+            if (slots[i].last_alert == 0) slots[i].last_alert = desc;
+            return;
+        }
+    }
+}
+
+static void note_incoming_alerts(AapTls *t, const uint8_t *in, size_t in_len) {
+    size_t off = 0;
+    while (off + 5 <= in_len) {
+        uint8_t typ = in[off];
+        size_t rec = ((size_t)in[off + 3] << 8) | (size_t)in[off + 4];
+        if (rec > 16384) break;
+        if (typ == 0x15 && rec >= 2 && off + 5 + rec <= in_len) {
+            t->last_alert = in[off + 6];
+        }
+        off += 5 + rec;
+        if (rec == 0) break;
+    }
+}
+
+static void sanitize_name(char *s) {
+    if (!s) return;
+    for (; *s; s++) {
+        if (*s == '\n' || *s == '\r') *s = ' ';
+    }
+}
+
+static void time_str(const ASN1_TIME *t, char *buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    buf[0] = 0;
+    if (!t) return;
+    BIO *b = BIO_new(BIO_s_mem());
+    if (!b) return;
+    if (ASN1_TIME_print(b, t) == 1) {
+        int n = BIO_read(b, buf, (int)cap - 1);
+        if (n < 0) n = 0;
+        buf[n] = 0;
+        sanitize_name(buf);
+    }
+    BIO_free(b);
+}
+
+static void days_and_flags(const ASN1_TIME *not_before, const ASN1_TIME *not_after,
+                           int *days_remaining, int *expired, int *not_yet) {
+    int days = 0, secs = 0;
+    *days_remaining = 0;
+    *expired = 0;
+    *not_yet = 0;
+    if (not_after && ASN1_TIME_diff(&days, &secs, NULL, not_after) == 1) {
+        if (days < 0 || (days == 0 && secs < 0)) {
+            *expired = 1;
+            *days_remaining = days < 0 ? days : -1;
+        } else {
+            *days_remaining = days;
+        }
+    }
+    days = 0;
+    secs = 0;
+    if (not_before && ASN1_TIME_diff(&days, &secs, NULL, not_before) == 1) {
+        if (days > 0 || (days == 0 && secs > 0)) *not_yet = 1;
+    }
+}
+
+// Inspect PEM identity. Returns bytes written (>=0) or:
+// -1 bad certificate PEM, -2 bad private key PEM, -4 bad CA PEM, -5 output overflow.
+// Report (newline-separated): subject, issuer, notBefore, notAfter,
+// days_remaining, key_match (0/1), expired (0/1), not_yet_valid (0/1).
+int aap_cert_inspect(const uint8_t *cert, size_t cert_len,
+                     const uint8_t *key, size_t key_len,
+                     const uint8_t *ca, size_t ca_len,
+                     uint8_t *out, size_t out_cap) {
+    ensure_ssl();
+    if (!out || out_cap == 0) return -5;
+    out[0] = 0;
+    if (!cert || cert_len == 0) return -1;
+    if (!key || key_len == 0) return -2;
+
+    BIO *cbio = BIO_new_mem_buf(cert, (int)cert_len);
+    if (!cbio) return -1;
+    X509 *x = PEM_read_bio_X509(cbio, NULL, NULL, NULL);
+    BIO_free(cbio);
+    if (!x) return -1;
+
+    BIO *kbio = BIO_new_mem_buf(key, (int)key_len);
+    if (!kbio) {
+        X509_free(x);
+        return -2;
+    }
+    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(kbio, NULL, NULL, NULL);
+    BIO_free(kbio);
+    if (!pkey) {
+        X509_free(x);
+        return -2;
+    }
+    int match = X509_check_private_key(x, pkey) == 1;
+    EVP_PKEY_free(pkey);
+
+    if (ca && ca_len > 0) {
+        BIO *abio = BIO_new_mem_buf(ca, (int)ca_len);
+        if (!abio) {
+            X509_free(x);
+            return -4;
+        }
+        X509 *cx = PEM_read_bio_X509(abio, NULL, NULL, NULL);
+        BIO_free(abio);
+        if (!cx) {
+            X509_free(x);
+            return -4;
+        }
+        X509_free(cx);
+    }
+
+    char subject[256];
+    char issuer[256];
+    subject[0] = 0;
+    issuer[0] = 0;
+    X509_NAME_oneline(X509_get_subject_name(x), subject, sizeof(subject));
+    X509_NAME_oneline(X509_get_issuer_name(x), issuer, sizeof(issuer));
+    sanitize_name(subject);
+    sanitize_name(issuer);
+
+    char nb[64];
+    char na[64];
+    time_str(X509_get0_notBefore(x), nb, sizeof(nb));
+    time_str(X509_get0_notAfter(x), na, sizeof(na));
+
+    int days = 0, expired = 0, not_yet = 0;
+    days_and_flags(X509_get0_notBefore(x), X509_get0_notAfter(x), &days, &expired, &not_yet);
+    X509_free(x);
+
+    int n = snprintf((char *)out, out_cap, "%s\n%s\n%s\n%s\n%d\n%d\n%d\n%d",
+                     subject[0] ? subject : "/",
+                     issuer[0] ? issuer : "/",
+                     nb[0] ? nb : "-",
+                     na[0] ? na : "-",
+                     days, match ? 1 : 0, expired, not_yet);
+    if (n < 0 || (size_t)n >= out_cap) {
+        out[0] = 0;
+        return -5;
+    }
+    return n;
+}
+
 static int drain_wbio(AapTls *t, uint8_t *out, size_t out_cap) {
     int pending = BIO_pending(t->wbio);
     if (pending <= 0) return 0;
@@ -77,8 +251,9 @@ static int drain_wbio(AapTls *t, uint8_t *out, size_t out_cap) {
     return n < 0 ? -1 : n;
 }
 
-int aap_tls_new(int client, const uint8_t *cert, size_t cert_len,
-                const uint8_t *key, size_t key_len) {
+int aap_tls_new_ex(int client, const uint8_t *cert, size_t cert_len,
+                   const uint8_t *key, size_t key_len,
+                   const uint8_t *ca, size_t ca_len) {
     ensure_ssl();
     int id = -1;
     for (int i = 0; i < AAP_TLS_SLOTS; i++) {
@@ -96,6 +271,10 @@ int aap_tls_new(int client, const uint8_t *cert, size_t cert_len,
     SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
     if (load_pem_identity(ctx, cert, cert_len, key, key_len) != 0) {
+        SSL_CTX_free(ctx);
+        return -1;
+    }
+    if (load_ca_bundle(ctx, ca, ca_len) != 0) {
         SSL_CTX_free(ctx);
         return -1;
     }
@@ -124,7 +303,19 @@ int aap_tls_new(int client, const uint8_t *cert, size_t cert_len,
     slots[id].wbio = wbio;
     slots[id].used = 1;
     slots[id].done = 0;
+    slots[id].last_alert = 0;
+    SSL_set_info_callback(ssl, on_info);
     return id;
+}
+
+int aap_tls_new(int client, const uint8_t *cert, size_t cert_len,
+                const uint8_t *key, size_t key_len) {
+    return aap_tls_new_ex(client, cert, cert_len, key, key_len, NULL, 0);
+}
+
+int aap_tls_last_alert(int id) {
+    if (id < 0 || id >= AAP_TLS_SLOTS || !slots[id].used) return 0;
+    return slots[id].last_alert;
 }
 
 void aap_tls_free(int id) {
@@ -144,6 +335,7 @@ int aap_tls_handshake(int id, const uint8_t *in, size_t in_len,
     if (id < 0 || id >= AAP_TLS_SLOTS || !slots[id].used) return -1;
     AapTls *t = &slots[id];
     if (in_len > 0) {
+        note_incoming_alerts(t, in, in_len);
         if (BIO_write(t->rbio, in, (int)in_len) <= 0) return -1;
     }
     if (!t->done) {

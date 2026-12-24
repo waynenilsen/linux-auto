@@ -2,11 +2,14 @@ namespace linux_auto.tls
 
 pub shareable extern service Native {
     fn aap_tls_new(client: i32, cert: [u8], key: [u8]) -> i32 = "aap_tls_new"
+    fn aap_tls_new_ex(client: i32, cert: [u8], key: [u8], ca: [u8]) -> i32 = "aap_tls_new_ex"
     fn aap_tls_free(id: i32) = "aap_tls_free"
     fn aap_tls_handshake(id: i32, incoming: [u8], mut outgoing: [u8]) -> i32 = "aap_tls_handshake"
     fn aap_tls_done(id: i32) -> i32 = "aap_tls_done"
     fn aap_tls_encrypt(id: i32, plain: [u8], mut sealed: [u8]) -> i32 = "aap_tls_encrypt"
     fn aap_tls_decrypt(id: i32, sealed: [u8], mut plain: [u8]) -> i32 = "aap_tls_decrypt"
+    fn aap_tls_last_alert(id: i32) -> i32 = "aap_tls_last_alert"
+    fn aap_cert_inspect(cert: [u8], key: [u8], ca: [u8], mut out: [u8]) -> i32 = "aap_cert_inspect"
 }
 
 @derive(Copy, Eq, Show)
@@ -18,13 +21,25 @@ pub const ERR_NEW: u16 = 1
 pub const ERR_HS: u16 = 2
 pub const ERR_CRYPT: u16 = 3
 
+/// TLS 1.2 alert descriptions used by head-unit handshake diagnostics.
+pub const ALERT_BAD_CERTIFICATE: i32 = 42
+pub const ALERT_UNSUPPORTED_CERTIFICATE: i32 = 43
+pub const ALERT_CERTIFICATE_REVOKED: i32 = 44
+pub const ALERT_CERTIFICATE_EXPIRED: i32 = 45
+pub const ALERT_CERTIFICATE_UNKNOWN: i32 = 46
+pub const ALERT_UNKNOWN_CA: i32 = 48
+
 pub struct Session {
     pub id: i32
     pub client: bool
 }
 
 pub fn open(client: bool, cert_pem: [u8], key_pem: [u8]) -> Session needs { Native } fails { Error } {
-    let id = Native.aap_tls_new(if client { 1 } else { 0 }, cert_pem, key_pem)
+    open_ca(client, cert_pem, key_pem, [])?
+}
+
+pub fn open_ca(client: bool, cert_pem: [u8], key_pem: [u8], ca_pem: [u8]) -> Session needs { Native } fails { Error } {
+    let id = Native.aap_tls_new_ex(if client { 1 } else { 0 }, cert_pem, key_pem, ca_pem)
     if id < 0 { fail Error { code: ERR_NEW } }
     Session { id, client }
 }
@@ -44,6 +59,10 @@ pub fn done(s: Session) -> bool needs { Native } {
     Native.aap_tls_done(s.id) != 0
 }
 
+pub fn last_alert(s: Session) -> i32 needs { Native } {
+    Native.aap_tls_last_alert(s.id)
+}
+
 pub fn encrypt(s: Session, plain: [u8]) -> Vec<u8> needs { Native } fails { Error } {
     let cap = plain.len() + 256
     let buf = std.bytes.Bytes.zeroed(cap)
@@ -58,4 +77,15 @@ pub fn decrypt(s: Session, sealed: [u8]) -> Vec<u8> needs { Native } fails { Err
     let n = Native.aap_tls_decrypt(s.id, sealed, mut buf.slice_mut(0, cap + 64))
     if n < 0 { fail Error { code: ERR_CRYPT } }
     buf.view_of()[0..n.to_u64()].to_vec()
+}
+
+pub fn alert_name(alert: i32) -> str {
+    if alert == ALERT_BAD_CERTIFICATE { "bad_certificate" }
+    else if alert == ALERT_UNSUPPORTED_CERTIFICATE { "unsupported_certificate" }
+    else if alert == ALERT_CERTIFICATE_REVOKED { "certificate_revoked" }
+    else if alert == ALERT_CERTIFICATE_EXPIRED { "certificate_expired" }
+    else if alert == ALERT_CERTIFICATE_UNKNOWN { "certificate_unknown" }
+    else if alert == ALERT_UNKNOWN_CA { "unknown_ca" }
+    else if alert == 0 { "none" }
+    else { "alert $alert" }
 }
