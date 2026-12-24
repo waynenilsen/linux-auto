@@ -1,0 +1,47 @@
+namespace linux_auto
+
+pub fn arg_value(args: Vec<str>, name: str) -> str {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == name { return args[i + 1].clone() }
+        i += 1
+    }
+    ""
+}
+
+pub fn has_flag(args: Vec<str>, name: str) -> bool {
+    for a in args {
+        if a == name { return true }
+    }
+    false
+}
+
+pub fn parse_port(text: str, fallback: u16) -> u16 {
+    if text.is_empty() { return fallback }
+    let n = std.num.parse_u64(text) ?? fallback.to_u64()
+    if n > 65535 { fallback } else { n.to_u16() }
+}
+
+pub fn options_from(args: Vec<str>) -> linux_auto.daemon.Options {
+    let opt = linux_auto.daemon.Options.defaults()
+    opt.display = !has_flag(args, "--no-display")
+    opt.backend = linux_auto.backend.parse(arg_value(args, "--backend"))
+    let cert = arg_value(args, "--cert")
+    let key = arg_value(args, "--key")
+    let ca = arg_value(args, "--ca")
+    if !cert.is_empty() { opt.cert = cert }
+    if !key.is_empty() { opt.key = key }
+    if !ca.is_empty() { opt.ca = ca }
+    let dir = arg_value(args, "--cert-dir")
+    if !dir.is_empty() { opt.cert_dir = dir }
+    let mode = arg_value(args, "--cert-mode")
+    if mode == "custom" || mode == "self-signed" {
+        opt.cert_mode = mode
+    } else if !opt.cert.is_empty() && !opt.key.is_empty() {
+        opt.cert_mode = "custom"
+    }
+    opt.allow_expired = has_flag(args, "--allow-expired-cert")
+    opt.audio = linux_auto.audio.parse(arg_value(args, "--audio"))
+    opt.audio_codec = linux_auto.audio.parse_codec(arg_value(args, "--audio-codec"))
+    opt
+}

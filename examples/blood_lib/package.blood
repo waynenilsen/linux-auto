@@ -1,0 +1,15 @@
+/// Workspace Path consumer of `linux_auto`. External programs should use the
+/// Git `Dep` documented in the repository README instead of this `.Path`.
+Package {
+    name: "linux_auto.example"
+    version: "0.1.0"
+    entry: "linux_auto.example.main"
+    deps: [
+        Dep {
+            name: "linux_auto"
+            source: .Path { path: "../.." }
+            allow_ffi: true
+            caps: [.Clock, .Db, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+        }
+    ]
+}

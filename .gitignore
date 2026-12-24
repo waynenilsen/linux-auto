@@ -16,3 +16,4 @@ certs/*.key
 examples/ffi_c/demo
 examples/ffi_rust/demo
 examples/ffi_rust/target
+examples/blood_lib/linux_auto.example

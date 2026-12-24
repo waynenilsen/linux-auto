@@ -17,12 +17,53 @@ From this directory:
 ```sh
 blood check
 blood test
-blood build -o linux-auto
+blood build linux_auto.cli.main -o linux-auto
 make lib          # liblinux_auto.so, liblinux_auto.a, C ABI header
 make test-ffi     # C (and Rust, if rustc is present) embedder tests
+make test-blood-lib   # workspace Path consumer in examples/blood_lib
 ```
 
-Blood 0.0.21 is pre-alpha. Its TLS stack speaks TLS 1.3 and has no client certificates. Android Auto needs TLS 1.2 mutual TLS in memory buffers, so this project uses a small OpenSSL shim (`native/aap_tls.c`) for the handshake and for per-frame encrypt and decrypt. That shim is unaudited, the same caveat Blood already gives for its own TLS.
+This repository is a Blood workspace. The root package `linux_auto` is the library other Blood programs import. The CLI (`cli/`) and C ABI (`cabi/`) are workspace members, so a Git consumer typechecks the library without compiling the program's `provide` or approving `@export` callbacks. `make cli` and `blood build linux_auto.cli.main -o linux-auto` still produce the `linux-auto` binary.
+
+Blood 0.0.22 is pre-alpha. Its TLS stack speaks TLS 1.3 and has no client certificates. Android Auto needs TLS 1.2 mutual TLS in memory buffers, so this project uses a small OpenSSL shim (`native/aap_tls.c`) for the handshake and for per-frame encrypt and decrypt. That shim is unaudited, the same caveat Blood already gives for its own TLS.
+
+## Using from Blood
+
+A Blood program can depend on this repository as a Git package. After `v0.1.0` is tagged on `main`, this is the compiler-verified `Dep` (Blood 0.0.22):
+
+```blood
+Dep {
+    name: "linux_auto"
+    source: .Git {
+        url: "https://github.com/waynenilsen/linux-auto.git"
+        tag: "v0.1.0"
+    }
+    allow_ffi: true
+    caps: [.Clock, .Db, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+}
+```
+
+Then run `blood pkg lock`. No `allow_callbacks` and no `grants` are required: `proto`, `zip`, and `uint` are transitive and need no host capabilities. `allow_ffi` is required because the library links OpenSSL (TLS 1.2), X11, Wayland, and Bluetooth C.
+
+Call sites that use TLS, certificates, or a phone session must provide the OpenSSL shim:
+
+```blood
+pub fn main() -> u8 {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let plain = linux_auto.frame.plaintext(linux_auto.ids.VERSION_REQUEST, [0, 1, 0, 6])
+        let wire = linux_auto.frame.encode_plain(0, false, false, plain.view_of())
+        let touch = linux_auto.proto_aap.encode_touch(100, 200, 0)
+        let choice = linux_auto.audio.parse("none")
+        let id = linux_auto.certs.generate("/tmp/linux-auto-certs", "app")?
+        let report = linux_auto.certs.inspect(id.cert_pem.view_of(), id.key_pem.view_of(), [])?
+        let phone = linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of())?
+        linux_auto.session.Phone.close(phone)
+        0
+    }
+}
+```
+
+A `.Path` dependency only works for a workspace member. This repo's `examples/blood_lib/` is that layout (`source: .Path { path: "../.." }`). Run it with `make test-blood-lib` or `blood build linux_auto.example.main`. The C ABI is a separate member (`linux_auto.cabi`); Blood programs should depend on `linux_auto`, not the C ABI.
 
 ## Linux packages
 
@@ -311,6 +352,7 @@ A session handle is not safe for concurrent use. Distinct handles may run on dif
 ```sh
 blood test --timeout 90
 make test-ffi
+make test-blood-lib
 ```
 
 Covered paths: AAP framing and fragmentation, protobuf discovery and touch reports, TLS handshake with the mock head unit, service discovery and channel open (including PCM and AAC-LC audio configs, AudioSpecificConfig, and Audio Focus request/notification), touch-to-monitor mapping, Wayland DPI/scale mapping, backend selection (`auto`/`wayland`/`x11`), audio backend selection (`auto`/`pipewire`/`pulse`/`none`) and monitor-sink capture args that never pin the default mic, gesture classification, WPP frames, wired one-frame loopback, wireless bootstrap, TCP H.264 loopback, the XFCE capture plus touch path, the headless Wayland session plus H.264 plus touch path, runtime certificate import/status/clear (including mismatched keys, corrupted PEM, expired certs, `0600` key permissions, and an AAP mutual-TLS loopback with an imported identity), and the C ABI (`make lib` / `make test-ffi`, shared and static) for C, C++, and Rust embedders including `on_audio_config`, `la_session_push_audio_frame`, and `la_session_request_audio_focus`.

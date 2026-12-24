@@ -6,11 +6,13 @@
 //   2. opens /dev/usb_accessory, or a FunctionFS bulk pair, when those already exist.
 //
 // Bulk reads use a 16 KiB buffer: a shorter read drops the rest of a USB transfer.
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
+#include "usb_defs.h"
+#include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/usb/ch9.h>
-#include <linux/usb/functionfs.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
