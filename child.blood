@@ -1,0 +1,99 @@
+namespace linux_auto.child
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+fn pack(parts: Vec<str>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for part in parts {
+        out.push_bytes(std.bytes.of_str(part).view_of())
+        out.push_byte(0)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn resolve(program: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if program.contains("/") { return program.clone() }
+    let found = std.sys.which(program, std.sys.WhichMode.AllowScripts)
+    found ?? program.clone()
+}
+
+pub fn env_entry(key: str, value: str) -> str {
+    "$key=$value"
+}
+
+/// Build a child environment from the current process, then apply overrides.
+pub fn base_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let user = std.sys.Env.var("USER") ?? "ubuntu"
+    let lang = std.sys.Env.var("LANG") ?? "C.UTF-8"
+    out.push(env_entry("PATH", path))
+    out.push(env_entry("HOME", home))
+    out.push(env_entry("USER", user))
+    out.push(env_entry("LANG", lang))
+    out.push(env_entry("LC_ALL", lang))
+    out
+}
+
+pub fn set_env(environ: Vec<str>, key: str, value: str) -> Vec<str> {
+    let prefix = "$key="
+    let kept: Vec<str> = []
+    for item in environ {
+        if !item.starts_with(prefix) { kept.push(item.clone()) }
+    }
+    kept.push(env_entry(key, value))
+    kept
+}
+
+pub fn spawn(program: str, args: Vec<str>, environ: Vec<str>, capture: bool) -> i32 needs { std.sys.Env, std.sys.Fs, linux_auto.native.Io } fails { Error } {
+    let resolved = resolve(program)
+    let argv: Vec<str> = []
+    argv.push(resolved)
+    for a in args { argv.push(a.clone()) }
+    let packed_args = pack(argv)
+    let packed_env = pack(environ)
+    let slot = linux_auto.native.Io.proc_spawn(packed_args.view_of(), packed_env.view_of(), if capture { 1 } else { 0 })
+    if slot < 0 { fail Error { code: 1 } }
+    slot
+}
+
+pub fn read_some(slot: i32, mut into: std.bytes.Bytes) -> u64 needs { linux_auto.native.Io } fails { Error } {
+    let buf = std.bytes.Bytes.zeroed(16384)
+    let n = linux_auto.native.Io.proc_read(slot, mut buf.slice_mut(0, 16384))
+    if n == -2 { return 0 }
+    if n < 0 { fail Error { code: 2 } }
+    if n == 0 { return 0 }
+    into.push_bytes(buf.view_of()[0..n.to_u64()])
+    n.to_u64()
+}
+
+pub fn alive(slot: i32) -> bool needs { linux_auto.native.Io } {
+    linux_auto.native.Io.proc_alive(slot) != 0
+}
+
+pub fn stop(slot: i32) needs { linux_auto.native.Io } {
+    if slot >= 0 { linux_auto.native.Io.proc_stop(slot) }
+}
+
+pub fn run_capture(program: str, args: Vec<str>, environ: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    if environ.len() > 0 { cmd.env = .Some(environ.clone()) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let out = std.sys.Process.run(cmd)?
+    out.stdout.trim()
+}
+
+pub fn run_success(program: str, args: Vec<str>, environ: Vec<str>) -> () needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    if environ.len() > 0 { cmd.env = .Some(environ.clone()) }
+    cmd.stdout = .Null
+    cmd.stderr = .Capture
+    let _ = std.sys.Process.run(cmd)?
+}

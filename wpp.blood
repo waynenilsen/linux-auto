@@ -1,0 +1,260 @@
+namespace linux_auto.wpp
+
+pub const UUID: str = "4de17a00-52cb-11e6-bdf4-0800200c9a66"
+
+pub const START_REQUEST: u16 = 1
+pub const INFO_REQUEST: u16 = 2
+pub const INFO_RESPONSE: u16 = 3
+pub const VERSION_REQUEST: u16 = 4
+pub const VERSION_RESPONSE: u16 = 5
+pub const CONNECTION_STATUS: u16 = 6
+pub const START_RESPONSE: u16 = 7
+pub const PING_REQUEST: u16 = 8
+pub const PING_RESPONSE: u16 = 9
+
+pub const STATUS_SUCCESS: i32 = 0
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+pub struct Frame {
+    pub id: u16
+    pub payload: Vec<u8>
+}
+
+pub struct Start {
+    pub ip: str
+    pub port: u32
+}
+
+pub struct Info {
+    pub ssid: str
+    pub password: str
+    pub bssid: str
+    pub security_mode: i32
+}
+
+pub fn encode(id: u16, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(4 + payload.len())
+    out.push_u16_be(payload.len().to_u16())
+    out.push_u16_be(id)
+    out.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn take(mut buf: std.bytes.Bytes) -> Option<Frame> fails { Error } {
+    let data = buf.view_of()
+    if data.len() < 4 { return .None }
+    let length = linux_auto.frame.read_u16_be(data, 0).to_u64()
+    let id = linux_auto.frame.read_u16_be(data, 2)
+    if length > 4096 { fail Error { code: 1 } }
+    if data.len() < 4 + length { return .None }
+    let payload = data[4..4 + length].to_vec()
+    buf.consume(4 + length)
+    .Some(Frame { id, payload })
+}
+
+pub fn encode_version_response(serial: str, instance: str, name: str) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.present_int32(1, 1)
+    w.present_int32(2, 6)
+    if !serial.is_empty() { w.string(3, serial) }
+    w.present_int32(4, STATUS_SUCCESS)
+    if !instance.is_empty() {
+        let info = proto.Writer.new()
+        info.string(1, instance)
+        if !name.is_empty() { info.string(3, name) }
+        w.message(6, info.view_of())
+    }
+    w.finish()
+}
+
+pub fn encode_start_response(ip: str, port: u32, status: i32) -> Vec<u8> {
+    let w = proto.Writer.new()
+    if !ip.is_empty() { w.string(1, ip) }
+    if port != 0 { w.present_uint32(2, port) }
+    w.present_int32(3, status)
+    w.finish()
+}
+
+pub fn encode_connection_status(status: i32) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.present_int32(1, status)
+    w.finish()
+}
+
+pub fn encode_start_request(ip: str, port: u32) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.string(1, ip)
+    w.present_uint32(2, port)
+    w.finish()
+}
+
+pub fn encode_info_response(info: Info) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.string(1, info.ssid)
+    w.string(2, info.password)
+    if !info.bssid.is_empty() { w.string(3, info.bssid) }
+    w.present_int32(4, info.security_mode)
+    w.finish()
+}
+
+pub fn encode_version_request() -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.present_int32(1, 1)
+    w.present_int32(2, 6)
+    w.finish()
+}
+
+pub fn encode_ping(ts: i64) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.int64(1, ts)
+    w.finish()
+}
+
+pub fn decode_start(data: [u8]) -> Start fails { proto.Error } {
+    let s = Start { ip: "", port: 0 }
+    let r = proto.Reader.new(data, linux_auto.proto_aap.opts())?
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => s.ip = r.string(data, f)?,
+            2 => s.port = r.uint32(data, f)?,
+            _ => (),
+        }
+    }
+    s
+}
+
+pub fn decode_info(data: [u8]) -> Info fails { proto.Error } {
+    let info = Info { ssid: "", password: "", bssid: "", security_mode: 0 }
+    let r = proto.Reader.new(data, linux_auto.proto_aap.opts())?
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => info.ssid = r.string(data, f)?,
+            2 => info.password = r.string(data, f)?,
+            3 => info.bssid = r.string(data, f)?,
+            4 => info.security_mode = r.int32(data, f)?,
+            _ => (),
+        }
+    }
+    info
+}
+
+pub fn decode_status(data: [u8]) -> i32 fails { proto.Error } {
+    let status: i32 = 0
+    if data.len() == 0 { return 0 }
+    let r = proto.Reader.new(data, linux_auto.proto_aap.opts())?
+    while r.next(data)? is .Some(f) {
+        if f.number() == 1 || f.number() == 3 || f.number() == 4 {
+            status = r.int32(data, f)?
+        }
+    }
+    status
+}
+
+pub fn decode_ping(data: [u8]) -> i64 fails { proto.Error } {
+    let ts: i64 = 0
+    if data.len() == 0 { return 0 }
+    let r = proto.Reader.new(data, linux_auto.proto_aap.opts())?
+    while r.next(data)? is .Some(f) {
+        if f.number() == 1 { ts = r.int64(data, f)? }
+    }
+    ts
+}
+
+/// Phone-side WPP negotiator. Feed inbound frames; collect outbound frames.
+pub struct Phone {
+    pub inbox: std.bytes.Bytes
+    pub outbox: std.bytes.Bytes
+    pub start: Start
+    pub info: Info
+    pub have_start: bool
+    pub have_info: bool
+    pub version_answered: bool
+    pub ready: bool
+    pub serial: str
+    pub instance: str
+    pub name: str
+}
+
+pub fn Phone.new(serial: str, instance: str, name: str) -> Phone {
+    let serial_owned = serial.clone()
+    let instance_owned = instance.clone()
+    let name_owned = name.clone()
+    Phone {
+        inbox: std.bytes.Bytes.new(),
+        outbox: std.bytes.Bytes.new(),
+        start: Start { ip: "", port: 0 },
+        info: Info { ssid: "", password: "", bssid: "", security_mode: 0 },
+        have_start: false,
+        have_info: false,
+        version_answered: false,
+        ready: false,
+        serial: serial_owned,
+        instance: instance_owned,
+        name: name_owned,
+    }
+}
+
+fn Phone.send(mut p: Phone, id: u16, payload: [u8]) {
+    p.outbox.push_bytes(encode(id, payload).view_of())
+}
+
+pub fn Phone.on_bytes(mut p: Phone, chunk: [u8]) -> () fails { Error } {
+    p.inbox.push_bytes(chunk)
+    loop {
+        let .Some(next) = take(mut p.inbox)? else { break }
+        Phone.handle(mut p, next)?
+    }
+}
+
+fn Phone.handle(mut p: Phone, frame: Frame) -> () fails { Error } {
+    match frame.id {
+        VERSION_REQUEST => {
+            let body = encode_version_response(p.serial, p.instance, p.name)
+            Phone.send(mut p, VERSION_RESPONSE, body.view_of())
+            p.version_answered = true
+        },
+        START_REQUEST => {
+            let start = decode_start(frame.payload.view_of()) ?? Start { ip: "", port: 0 }
+            p.start = start
+            p.have_start = true
+            if !p.have_info { Phone.send(mut p, INFO_REQUEST, []) }
+        },
+        INFO_RESPONSE => {
+            let info = decode_info(frame.payload.view_of()) ?? Info { ssid: "", password: "", bssid: "", security_mode: 0 }
+            p.info = info
+            p.have_info = true
+        },
+        PING_REQUEST => {
+            Phone.send(mut p, PING_RESPONSE, frame.payload.view_of())
+        },
+        START_RESPONSE => {
+            let start = decode_start(frame.payload.view_of()) ?? Start { ip: "", port: 0 }
+            if start.port != 0 {
+                p.start = start
+                p.have_start = true
+            }
+        },
+        _ => (),
+    }
+}
+
+/// Call after the phone has joined the head unit network (or skipped join on loopback).
+pub fn Phone.finish_join(mut p: Phone, local_ip: str) {
+    if p.ready { return }
+    if !p.have_start || !p.have_info { return }
+    let body = encode_start_response(local_ip, p.start.port, STATUS_SUCCESS)
+    Phone.send(mut p, START_RESPONSE, body.view_of())
+    let st = encode_connection_status(STATUS_SUCCESS)
+    Phone.send(mut p, CONNECTION_STATUS, st.view_of())
+    p.ready = true
+}
+
+pub fn Phone.take_out(mut p: Phone) -> Vec<u8> {
+    let out = p.outbox.view_of().to_vec()
+    p.outbox.clear()
+    out
+}

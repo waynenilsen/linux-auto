@@ -1,0 +1,39 @@
+namespace linux_auto.native
+
+pub shareable extern service X11 {
+    fn x11_open(name: [u8]) -> i32 = "x11_open"
+    fn x11_close() = "x11_close"
+    fn x11_motion(x: i32, y: i32) -> i32 = "x11_motion"
+    fn x11_button(button: i32, down: i32) -> i32 = "x11_button"
+    fn x11_keysym(keysym: i32, down: i32) -> i32 = "x11_keysym"
+    fn x11_wheel(direction: i32) -> i32 = "x11_wheel"
+    fn x11_width() -> i32 = "x11_width"
+    fn x11_height() -> i32 = "x11_height"
+    fn x11_pointer_x() -> i32 = "x11_pointer_x"
+    fn x11_pointer_y() -> i32 = "x11_pointer_y"
+    fn x11_button_down() -> i32 = "x11_button_down"
+}
+
+pub shareable extern service Io {
+    fn linux_set_nonblocking(fd: i32, on: i32) -> i32 = "linux_set_nonblocking"
+    fn linux_read(fd: i32, mut buf: [u8]) -> i32 = "linux_read"
+    fn linux_write(fd: i32, buf: [u8]) -> i32 = "linux_write"
+    fn linux_close(fd: i32) -> i32 = "linux_close"
+    fn rfcomm_connect(addr: [u8], channel: i32) -> i32 = "rfcomm_connect"
+    fn proc_spawn(argv: [u8], env: [u8], capture: i32) -> i32 = "proc_spawn"
+    fn proc_read(slot: i32, mut buf: [u8]) -> i32 = "proc_read"
+    fn proc_stop(slot: i32) = "proc_stop"
+    fn proc_alive(slot: i32) -> i32 = "proc_alive"
+    fn linux_socketpair() -> i32 = "linux_socketpair"
+    fn linux_socketpair_end(which: i32) -> i32 = "linux_socketpair_end"
+}
+
+pub shareable extern service Usb {
+    fn aoa_open(mode: i32) -> i32 = "aoa_open"
+    fn aoa_ready() -> i32 = "aoa_ready"
+    fn aoa_read(mut buf: [u8]) -> i32 = "aoa_read"
+    fn aoa_write(buf: [u8]) -> i32 = "aoa_write"
+    fn aoa_close() = "aoa_close"
+    fn aoa_udc_present() -> i32 = "aoa_udc_present"
+    fn aoa_accessory_present() -> i32 = "aoa_accessory_present"
+}

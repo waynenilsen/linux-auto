@@ -1,0 +1,61 @@
+namespace linux_auto.audio
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+/// 20 ms of 48 kHz stereo s16le silence. Head units expect a continuous media clock.
+pub const CHUNK: u64 = 3840
+
+pub struct Source {
+    pub slot: i32
+    pub live: bool
+    pub buf: std.bytes.Bytes
+}
+
+pub fn silence() -> Vec<u8> {
+    let b = std.bytes.Bytes.zeroed(CHUNK)
+    std.bytes.Bytes.into_vec(b)
+}
+
+fn pulse_up() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("pactl")
+    cmd.args = ["info"]
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    let ok = try {
+        let _ = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => false,
+        std.sys.Nonzero { output: _ } => false,
+    }
+    ok
+}
+
+/// Start parec when PulseAudio or PipeWire-pulse is reachable. Otherwise the
+/// daemon sends silence so the head unit's audio sink stays open.
+pub fn start(env: Vec<str>) -> Source needs { std.sys.Env, std.sys.Fs, std.sys.Process, linux_auto.native.Io } {
+    if !pulse_up() {
+        return Source { slot: -1, live: false, buf: std.bytes.Bytes.new() }
+    }
+    let slot = linux_auto.child.spawn("parec", [
+        "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=20",
+    ], env, true) ?? -1
+    Source { slot, live: slot >= 0, buf: std.bytes.Bytes.new() }
+}
+
+pub fn Source.stop(src: Source) needs { linux_auto.native.Io } {
+    if src.slot >= 0 { linux_auto.child.stop(src.slot) }
+}
+
+/// Next PCM chunk, or silence when capture is unavailable or not yet ready.
+pub fn Source.pull(mut src: Source) -> Vec<u8> needs { linux_auto.native.Io } {
+    if !src.live { return silence() }
+    let _ = linux_auto.child.read_some(src.slot, mut src.buf) ?? 0
+    if src.buf.len() < CHUNK { return silence() }
+    let chunk = src.buf.view_of()[0..CHUNK].to_vec()
+    src.buf.consume(CHUNK)
+    chunk
+}

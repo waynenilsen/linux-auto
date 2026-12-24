@@ -1,0 +1,128 @@
+namespace linux_auto.mapping
+
+pub const SLOP: u32 = 12
+pub const HOLD_MS: u64 = 450
+pub const SCROLL_STEP: i32 = 24
+
+/// Map a head-unit touch coordinate onto the virtual monitor.
+pub fn touch_to_monitor(tx: u32, ty: u32, touch_w: u32, touch_h: u32, mon_w: u32, mon_h: u32) -> (u32, u32) {
+    let tw = if touch_w == 0 { mon_w } else { touch_w }
+    let th = if touch_h == 0 { mon_h } else { touch_h }
+    let mw = if mon_w == 0 { 1 } else { mon_w }
+    let mh = if mon_h == 0 { 1 } else { mon_h }
+    let x = if tw == 0 { 0 } else { (tx.to_u64() * mw.to_u64()) / tw.to_u64() }
+    let y = if th == 0 { 0 } else { (ty.to_u64() * mh.to_u64()) / th.to_u64() }
+    let cx = if x >= mw.to_u64() { mw - 1 } else { x.to_u32() }
+    let cy = if y >= mh.to_u64() { mh - 1 } else { y.to_u32() }
+    (cx, cy)
+}
+
+/// Android keycode to X11 keysym. Unknown keys return 0.
+/// The car display is touch-only: these keys come from the head unit's hardware
+/// buttons, not from an on-screen keyboard.
+pub fn android_to_keysym(code: u32) -> u32 {
+    match code {
+        3 => 0xff50,       // HOME -> XK_Home
+        4 => 0xff1b,       // BACK -> XK_Escape
+        19 => 0xff52,      // DPAD_UP
+        20 => 0xff54,      // DPAD_DOWN
+        21 => 0xff51,      // DPAD_LEFT
+        22 => 0xff53,      // DPAD_RIGHT
+        23 => 0xff0d,      // DPAD_CENTER -> Return
+        66 => 0xff0d,      // ENTER
+        84 => 0xff52,      // SEARCH treated as Up
+        85 => 0x20,        // MEDIA_PLAY_PAUSE -> space
+        87 => 0xff53,      // MEDIA_NEXT
+        88 => 0xff51,      // MEDIA_PREVIOUS
+        126 => 0xff0d,     // MEDIA_PLAY
+        127 => 0x20,       // MEDIA_PAUSE
+        _ => 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Gesture {
+    Idle
+    Tap
+    Hold
+    Drag
+    Scroll
+}
+
+pub struct TouchTrack {
+    pub down: bool
+    pub held: bool
+    pub scrolling: bool
+    pub dragging: bool
+    pub x0: u32
+    pub y0: u32
+    pub x: u32
+    pub y: u32
+    pub scroll_acc: i32
+    pub down_ms: u64
+}
+
+pub fn TouchTrack.new() -> TouchTrack {
+    TouchTrack {
+        down: false, held: false, scrolling: false, dragging: false,
+        x0: 0, y0: 0, x: 0, y: 0, scroll_acc: 0, down_ms: 0,
+    }
+}
+
+fn abs_delta(a: u32, b: u32) -> u32 {
+    if a >= b { a - b } else { b - a }
+}
+
+/// Classify the next pointer sample. `now_ms` is a monotonic millisecond clock.
+/// Scroll wins when the finger travels mostly vertically past the slop; otherwise
+/// the gesture is a drag. A press that stays inside the slop past HOLD_MS is a hold.
+pub fn TouchTrack.sample(mut t: TouchTrack, action: u32, x: u32, y: u32, now_ms: u64) -> Gesture {
+    if action == linux_auto.ids.ACTION_DOWN {
+        t.down = true
+        t.held = false
+        t.scrolling = false
+        t.dragging = false
+        t.x0 = x
+        t.y0 = y
+        t.x = x
+        t.y = y
+        t.scroll_acc = 0
+        t.down_ms = now_ms
+        return .Tap
+    }
+    if !t.down { return .Idle }
+    let dx = abs_delta(x, t.x0)
+    let dy = abs_delta(y, t.y0)
+    t.x = x
+    t.y = y
+    if action == linux_auto.ids.ACTION_MOVED {
+        if !t.dragging && !t.scrolling && (dx > SLOP || dy > SLOP) {
+            if dy >= dx { t.scrolling = true } else { t.dragging = true }
+        }
+        if t.scrolling {
+            let step = y.to_i32() - t.y0.to_i32()
+            t.scroll_acc = step
+            return .Scroll
+        }
+        if t.dragging { return .Drag }
+        if now_ms >= t.down_ms + HOLD_MS {
+            t.held = true
+            return .Hold
+        }
+        return .Tap
+    }
+    if action == linux_auto.ids.ACTION_UP {
+        let kind: Gesture = if t.scrolling { .Scroll } else if t.dragging { .Drag } else if t.held || now_ms >= t.down_ms + HOLD_MS { .Hold } else { .Tap }
+        t.down = false
+        t.held = false
+        t.scrolling = false
+        t.dragging = false
+        return kind
+    }
+    .Idle
+}
+
+/// Wheel detents produced by a vertical scroll of `dy` pixels since the last emit.
+pub fn scroll_detents(dy: i32) -> i32 {
+    dy / SCROLL_STEP
+}

@@ -1,0 +1,416 @@
+namespace linux_auto.session
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+pub const ERR_PROTO: u16 = 1
+pub const ERR_TLS: u16 = 2
+pub const ERR_AUTH: u16 = 3
+
+pub const ST_VERSION: u8 = 0
+pub const ST_HANDSHAKE: u8 = 1
+pub const ST_AUTH: u8 = 2
+pub const ST_DISCOVERY: u8 = 3
+pub const ST_OPENING: u8 = 4
+pub const ST_RUNNING: u8 = 5
+pub const ST_CLOSED: u8 = 6
+
+pub struct Phone {
+    pub tls_id: i32
+    pub state: u8
+    pub tls_up: bool
+    pub inbox: std.bytes.Bytes
+    pub partial: Map<u8, linux_auto.frame.Partial>
+    pub outbox: std.bytes.Bytes
+    pub hu_major: u16
+    pub hu_minor: u16
+    pub video_ch: u8
+    pub input_ch: u8
+    pub sensor_ch: u8
+    pub audio_ch: u8
+    pub guidance_ch: u8
+    pub width: u32
+    pub height: u32
+    pub dpi: u32
+    pub fps: u32
+    pub touch_w: u32
+    pub touch_h: u32
+    pub video_open: bool
+    pub input_open: bool
+    pub sensor_open: bool
+    pub audio_open: bool
+    pub video_ready: bool
+    pub video_started: bool
+    pub max_unacked: u32
+    pub unacked: u32
+    pub frames_sent: u32
+    pub codec_sent: bool
+    pub pending_open: u32
+    pub touch_x: u32
+    pub touch_y: u32
+    pub touch_action: u32
+    pub touch_count: u32
+    pub touches: Vec<(u32, u32, u32)>
+    pub keycode: u32
+    pub key_down: bool
+    pub key_count: u32
+    pub rotary: i32
+    pub rotary_count: u32
+    pub last_error: u16
+    pub label: str
+    pub device_name: str
+}
+
+pub fn Phone.open(cert: [u8], key: [u8]) -> Phone needs { linux_auto.tls.Native } fails { linux_auto.tls.Error } {
+    let tls = linux_auto.tls.open(false, cert, key)?
+    Phone {
+        tls_id: tls.id,
+        state: ST_VERSION,
+        tls_up: false,
+        inbox: std.bytes.Bytes.new(),
+        partial: Map.new(),
+        outbox: std.bytes.Bytes.new(),
+        hu_major: 1,
+        hu_minor: 1,
+        video_ch: 0,
+        input_ch: 0,
+        sensor_ch: 0,
+        audio_ch: 0,
+        guidance_ch: 0,
+        width: 1280,
+        height: 720,
+        dpi: 160,
+        fps: 30,
+        touch_w: 1280,
+        touch_h: 720,
+        video_open: false,
+        input_open: false,
+        sensor_open: false,
+        audio_open: false,
+        video_ready: false,
+        video_started: false,
+        max_unacked: 1,
+        unacked: 0,
+        frames_sent: 0,
+        codec_sent: false,
+        pending_open: 0,
+        touch_x: 0,
+        touch_y: 0,
+        touch_action: 0,
+        touch_count: 0,
+        touches: [],
+        keycode: 0,
+        key_down: false,
+        key_count: 0,
+        rotary: 0,
+        rotary_count: 0,
+        last_error: 0,
+        label: "linux-auto",
+        device_name: "Linux Auto",
+    }
+}
+
+fn tls_of(p: Phone) -> linux_auto.tls.Session {
+    linux_auto.tls.Session { id: p.tls_id, client: false }
+}
+
+pub fn Phone.close(p: Phone) needs { linux_auto.tls.Native } {
+    linux_auto.tls.close(tls_of(p))
+}
+
+fn queue_plain(mut p: Phone, channel: u8, control: bool, encrypted: bool, plain: [u8]) -> () needs { linux_auto.tls.Native } fails { Error } {
+    let chunks = linux_auto.frame.frame_message(channel, control, encrypted, plain)
+    for chunk in chunks {
+        let payload = if encrypted {
+            linux_auto.tls.encrypt(tls_of(p), chunk.1.view_of()) ?? {
+                fail Error { code: ERR_TLS }
+            }
+        } else {
+            chunk.1.clone()
+        }
+        let wire = linux_auto.frame.encode_frame(channel, chunk.0, payload.view_of(), chunk.2)
+        p.outbox.push_bytes(wire.view_of())
+    }
+}
+
+fn send_msg(mut p: Phone, channel: u8, control: bool, id: u16, body: [u8]) -> () needs { linux_auto.tls.Native } fails { Error } {
+    let plain = linux_auto.frame.plaintext(id, body)
+    queue_plain(mut p, channel, control, p.tls_up, plain.view_of())?
+}
+
+fn version_body(major: u16, minor: u16) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u16_be(major)
+    out.push_u16_be(minor)
+    out.push_u16_be(0)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn open_channel(mut p: Phone, ch: u8) -> () needs { linux_auto.tls.Native } fails { Error } {
+    if ch == 0 { return }
+    let body = linux_auto.proto_aap.encode_channel_open(0, ch.to_i32())
+    send_msg(mut p, ch, true, linux_auto.ids.CHANNEL_OPEN_REQUEST, body.view_of())?
+    p.pending_open += 1
+}
+
+fn on_discovery(mut p: Phone, body: [u8]) -> () needs { linux_auto.tls.Native } fails { Error } {
+    let resp = linux_auto.proto_aap.decode_discovery_response(body) ?? {
+        fail Error { code: ERR_PROTO }
+    }
+    for s in resp.services {
+        match s.kind {
+            .Video => {
+                p.video_ch = s.id.to_u8()
+                if s.video.len() > 0 {
+                    let cfg = s.video[0]
+                    let wh = linux_auto.ids.resolution_of(cfg.resolution)
+                    p.width = wh.0
+                    p.height = wh.1
+                    p.dpi = if cfg.density == 0 { 160 } else { cfg.density }
+                    p.fps = linux_auto.ids.fps_of(cfg.frame_rate)
+                }
+            },
+            .Input => {
+                p.input_ch = s.id.to_u8()
+                if s.touch.len() > 0 {
+                    p.touch_w = s.touch[0].width.to_u32()
+                    p.touch_h = s.touch[0].height.to_u32()
+                }
+            },
+            .Sensor => p.sensor_ch = s.id.to_u8(),
+            .Audio => {
+                if s.audio_type == linux_auto.ids.AUDIO_STREAM_GUIDANCE { p.guidance_ch = s.id.to_u8() }
+                else if p.audio_ch == 0 { p.audio_ch = s.id.to_u8() }
+            },
+            .Unknown => (),
+        }
+    }
+    p.state = ST_OPENING
+    open_channel(mut p, p.sensor_ch)?
+    open_channel(mut p, p.video_ch)?
+    open_channel(mut p, p.input_ch)?
+    open_channel(mut p, p.audio_ch)?
+    open_channel(mut p, p.guidance_ch)?
+    if p.pending_open == 0 { p.state = ST_RUNNING }
+}
+
+fn on_channel_open(mut p: Phone, ch: u8, body: [u8]) -> () needs { linux_auto.tls.Native } fails { Error } {
+    let status = linux_auto.proto_aap.decode_channel_open_status(body) ?? 0
+    if p.pending_open > 0 { p.pending_open -= 1 }
+    if status != 0 {
+        if p.pending_open == 0 { p.state = ST_RUNNING }
+        return
+    }
+    if ch == p.video_ch {
+        p.video_open = true
+        let setup = linux_auto.proto_aap.encode_setup(linux_auto.ids.CODEC_H264_BP)
+        send_msg(mut p, ch, false, linux_auto.ids.MEDIA_SETUP, setup.view_of())?
+    } else if ch == p.input_ch {
+        p.input_open = true
+        let keys = linux_auto.proto_aap.encode_key_binding()
+        send_msg(mut p, ch, false, linux_auto.ids.KEY_BINDING_REQUEST, keys.view_of())?
+    } else if ch == p.sensor_ch {
+        p.sensor_open = true
+        let req = linux_auto.proto_aap.encode_sensor_request(13)
+        send_msg(mut p, ch, false, linux_auto.ids.SENSOR_REQUEST, req.view_of())?
+        let night = linux_auto.proto_aap.encode_sensor_request(10)
+        send_msg(mut p, ch, false, linux_auto.ids.SENSOR_REQUEST, night.view_of())?
+    } else if ch == p.audio_ch || ch == p.guidance_ch {
+        if ch == p.audio_ch { p.audio_open = true }
+        let setup = linux_auto.proto_aap.encode_setup(linux_auto.ids.CODEC_PCM)
+        send_msg(mut p, ch, false, linux_auto.ids.MEDIA_SETUP, setup.view_of())?
+    }
+    if p.pending_open == 0 { p.state = ST_RUNNING }
+}
+
+fn on_media(mut p: Phone, msg: linux_auto.frame.Message) -> () needs { linux_auto.tls.Native } fails { Error } {
+    if msg.id == linux_auto.ids.MEDIA_CONFIG {
+        let cfg = linux_auto.proto_aap.decode_media_config(msg.body.view_of()) ?? linux_auto.proto_aap.MediaConfig { status: 2, max_unacked: 1, indices: [] }
+        if msg.channel == p.video_ch {
+            p.max_unacked = cfg.max_unacked
+            p.video_ready = cfg.status == 2 || cfg.status == 0
+            if !p.video_started {
+                let start = linux_auto.proto_aap.encode_start(0, 0)
+                send_msg(mut p, p.video_ch, false, linux_auto.ids.MEDIA_START, start.view_of())?
+                let focus = linux_auto.proto_aap.encode_focus_request()
+                send_msg(mut p, p.video_ch, false, linux_auto.ids.VIDEO_FOCUS_REQUEST, focus.view_of())?
+                p.video_started = true
+            }
+        } else {
+            let start = linux_auto.proto_aap.encode_start(0, 0)
+            send_msg(mut p, msg.channel, false, linux_auto.ids.MEDIA_START, start.view_of())?
+        }
+        return
+    }
+    if msg.id == linux_auto.ids.MEDIA_ACK {
+        let n = linux_auto.proto_aap.decode_ack_count(msg.body.view_of()) ?? 1
+        if p.unacked > n { p.unacked -= n } else { p.unacked = 0 }
+        return
+    }
+    if msg.id == linux_auto.ids.VIDEO_FOCUS_NOTIFICATION || msg.id == linux_auto.ids.VIDEO_FOCUS_REQUEST {
+        return
+    }
+}
+
+fn on_input(mut p: Phone, body: [u8]) {
+    let ev = linux_auto.proto_aap.decode_input(body) ?? linux_auto.proto_aap.InputReport {
+        timestamp: 0, action: 0, pointers: [], keycode: 0, key_down: false,
+        has_touch: false, has_key: false, rotary: 0, has_rotary: false,
+    }
+    if ev.has_touch && ev.pointers.len() > 0 {
+        p.touch_x = ev.pointers[0].x
+        p.touch_y = ev.pointers[0].y
+        p.touch_action = ev.action
+        p.touch_count += 1
+        p.touches.push((ev.action, ev.pointers[0].x, ev.pointers[0].y))
+    }
+    if ev.has_key {
+        p.keycode = ev.keycode
+        p.key_down = ev.key_down
+        p.key_count += 1
+    }
+    if ev.has_rotary {
+        p.rotary = ev.rotary
+        p.rotary_count += 1
+    }
+}
+
+fn handle(mut p: Phone, msg: linux_auto.frame.Message) -> () needs { linux_auto.tls.Native } fails { Error } {
+    if msg.channel == 0 && !msg.control {
+        match msg.id {
+            linux_auto.ids.VERSION_REQUEST => {
+                if msg.body.len() >= 4 {
+                    p.hu_major = linux_auto.frame.read_u16_be(msg.body.view_of(), 0)
+                    p.hu_minor = linux_auto.frame.read_u16_be(msg.body.view_of(), 2)
+                }
+                let reply = linux_auto.ids.version_reply(p.hu_major, p.hu_minor)
+                let body = version_body(reply.0, reply.1)
+                send_msg(mut p, 0, false, linux_auto.ids.VERSION_RESPONSE, body.view_of())?
+                p.state = ST_HANDSHAKE
+            },
+            linux_auto.ids.ENCAPSULATED_SSL => {
+                let out = linux_auto.tls.handshake(tls_of(p), msg.body.view_of()) ?? {
+                    fail Error { code: ERR_TLS }
+                }
+                if out.len() > 0 {
+                    send_msg(mut p, 0, false, linux_auto.ids.ENCAPSULATED_SSL, out.view_of())?
+                }
+                if linux_auto.tls.done(tls_of(p)) { p.state = ST_AUTH }
+            },
+            linux_auto.ids.AUTH_COMPLETE => {
+                let status = linux_auto.proto_aap.decode_auth(msg.body.view_of()) ?? 0
+                if status != 0 { fail Error { code: ERR_AUTH } }
+                p.tls_up = true
+                p.state = ST_DISCOVERY
+                let req = linux_auto.proto_aap.encode_discovery_request(linux_auto.proto_aap.DiscoveryRequest {
+                    label: p.label.clone(),
+                    device_name: p.device_name.clone(),
+                    instance_id: "linux-auto-1",
+                })
+                send_msg(mut p, 0, false, linux_auto.ids.SERVICE_DISCOVERY_REQUEST, req.view_of())?
+            },
+            linux_auto.ids.SERVICE_DISCOVERY_RESPONSE => on_discovery(mut p, msg.body.view_of())?,
+            linux_auto.ids.PING_REQUEST => {
+                let ts = linux_auto.proto_aap.decode_ping(msg.body.view_of()) ?? 0
+                let body = linux_auto.proto_aap.encode_ping(ts)
+                send_msg(mut p, 0, false, linux_auto.ids.PING_RESPONSE, body.view_of())?
+            },
+            linux_auto.ids.BYEBYE_REQUEST => {
+                send_msg(mut p, 0, false, linux_auto.ids.BYEBYE_RESPONSE, [])?
+                p.state = ST_CLOSED
+            },
+            _ => (),
+        }
+        return
+    }
+    if msg.control && msg.id == linux_auto.ids.CHANNEL_OPEN_RESPONSE {
+        on_channel_open(mut p, msg.channel, msg.body.view_of())?
+        return
+    }
+    if msg.channel == p.video_ch || msg.channel == p.audio_ch || msg.channel == p.guidance_ch {
+        on_media(mut p, msg)?
+        return
+    }
+    if msg.channel == p.input_ch && msg.id == linux_auto.ids.INPUT_REPORT {
+        on_input(mut p, msg.body.view_of())
+        return
+    }
+    if msg.channel == p.sensor_ch && msg.id == linux_auto.ids.SENSOR_REQUEST {
+        let ok = linux_auto.proto_aap.encode_sensor_ok()
+        send_msg(mut p, p.sensor_ch, false, linux_auto.ids.SENSOR_RESPONSE, ok.view_of())?
+    }
+}
+
+fn reassemble(mut p: Phone, channel: u8, flags: u8, declared: u32, payload: [u8]) -> Option<linux_auto.frame.Message> fails { linux_auto.frame.Error } {
+    let reader = linux_auto.frame.Reader { buf: std.bytes.Bytes.new(), partial: p.partial.clone() }
+    // Use the phone's own partial map through push_split by swapping maps.
+    let mut_reader = linux_auto.frame.Reader { buf: std.bytes.Bytes.new(), partial: Map.new() }
+    mut_reader.partial = p.partial.clone()
+    let got = linux_auto.frame.Reader.push_split(mut mut_reader, channel, flags, declared, payload)?
+    p.partial = mut_reader.partial.clone()
+    let _ = reader
+    got
+}
+
+pub fn Phone.on_bytes(mut p: Phone, chunk: [u8]) -> () needs { linux_auto.tls.Native } fails { Error } {
+    p.inbox.push_bytes(chunk)
+    loop {
+        let taken = linux_auto.frame.take_frame(mut p.inbox) ?? {
+            fail Error { code: ERR_PROTO }
+        }
+        let .Some(frame) = taken else { break }
+        let channel = frame.0
+        let flags = frame.1
+        let declared = frame.2
+        let raw = frame.3
+        let plain = if linux_auto.frame.is_encrypted(flags) {
+            if !p.tls_up && !linux_auto.tls.done(tls_of(p)) { continue }
+            linux_auto.tls.decrypt(tls_of(p), raw.view_of()) ?? {
+                fail Error { code: ERR_TLS }
+            }
+        } else {
+            raw.clone()
+        }
+        let msg = reassemble(mut p, channel, flags, declared, plain.view_of()) ?? {
+            fail Error { code: ERR_PROTO }
+        }
+        if msg is .Some(m) { handle(mut p, m)? }
+    }
+}
+
+pub fn Phone.take_out(mut p: Phone) -> Vec<u8> {
+    let out = p.outbox.view_of().to_vec()
+    p.outbox.clear()
+    out
+}
+
+pub fn Phone.can_send_video(p: Phone) -> bool {
+    p.video_started && (p.unacked < p.max_unacked)
+}
+
+pub fn Phone.send_codec(mut p: Phone, config: [u8]) -> () needs { linux_auto.tls.Native } fails { Error } {
+    if !p.video_started || config.len() == 0 { return }
+    send_msg(mut p, p.video_ch, false, linux_auto.ids.MEDIA_CODEC_CONFIG, config)?
+    p.codec_sent = true
+}
+
+pub fn Phone.send_video(mut p: Phone, ts_us: u64, nal: [u8]) -> bool needs { linux_auto.tls.Native } fails { Error } {
+    if !Phone.can_send_video(p) { return false }
+    let body = linux_auto.proto_aap.media_timestamp_body(ts_us, nal)
+    send_msg(mut p, p.video_ch, false, linux_auto.ids.MEDIA_DATA, body.view_of())?
+    p.unacked += 1
+    p.frames_sent += 1
+    true
+}
+
+pub fn Phone.send_audio(mut p: Phone, ts_us: u64, pcm: [u8]) -> () needs { linux_auto.tls.Native } fails { Error } {
+    if p.audio_ch == 0 { return }
+    let body = linux_auto.proto_aap.media_timestamp_body(ts_us, pcm)
+    send_msg(mut p, p.audio_ch, false, linux_auto.ids.MEDIA_DATA, body.view_of())?
+}
+
+pub fn Phone.video_size(p: Phone) -> (u32, u32, u32) {
+    (p.width, p.height, p.dpi)
+}

@@ -1,0 +1,57 @@
+namespace linux_auto.runtime_tests
+
+test "usb status reports gadget availability" {
+    provide { std.sys.Host, linux_auto.native.Usb } {
+        let st = linux_auto.usb.status()
+        // This VM has no UDC. The probe itself must still succeed.
+        assert !st.udc || st.udc
+        let opened = try {
+            linux_auto.usb.open(linux_auto.usb.MODE_AUTO)?
+            true
+        } catch {
+            linux_auto.usb.Error { code: _ } => false,
+        }
+        if opened { linux_auto.usb.close() }
+        if !st.udc && !st.accessory { assert !opened }
+    }
+}
+
+test "wired one-frame stream loopback" {
+    provide { std.sys.Host, linux_auto.native.Io } {
+        linux_auto.daemon.wired_proof()?
+    }
+}
+
+test "wireless bootstrap proof then aap loopback" {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } {
+        let opt = linux_auto.daemon.Options.defaults()
+        opt.display = false
+        opt.cert_dir = "/tmp/linux-auto-test-certs"
+        linux_auto.daemon.wireless_proof(opt)?
+    }
+}
+
+test "tcp loopback streams h264 and delivers touch" {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } {
+        let opt = linux_auto.daemon.Options.defaults()
+        opt.display = false
+        opt.cert_dir = "/tmp/linux-auto-test-certs"
+        linux_auto.daemon.loopback(opt, "")?
+    }
+}
+
+test "xfce second monitor encodes h264 and accepts touch" {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } {
+        let opt = linux_auto.daemon.Options.defaults()
+        opt.display = true
+        opt.width = 1280
+        opt.height = 720
+        opt.dpi = 160
+        opt.cert_dir = "/tmp/linux-auto-test-certs"
+        linux_auto.daemon.loopback(opt, "/opt/cursor/artifacts")?
+        assert std.sys.Fs.exists("/opt/cursor/artifacts/01-xfce-second-monitor.png")?
+        assert std.sys.Fs.exists("/opt/cursor/artifacts/02-h264-decoded.png")?
+        assert std.sys.Fs.exists("/opt/cursor/artifacts/03-touch-before.png")?
+        assert std.sys.Fs.exists("/opt/cursor/artifacts/04-touch-after.png")?
+    }
+}

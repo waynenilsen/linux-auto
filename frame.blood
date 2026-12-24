@@ -1,0 +1,234 @@
+namespace linux_auto.frame
+
+pub const FLAG_FIRST: u8 = 0x01
+pub const FLAG_LAST: u8 = 0x02
+pub const FLAG_CONTROL: u8 = 0x04
+pub const FLAG_ENCRYPTED: u8 = 0x08
+
+/// Largest whole frame the official phone sends, header included.
+pub const MAX_FRAME: u64 = 16128
+/// TLS 1.2 AES-GCM record overhead: 5 header + 8 nonce + 16 tag.
+pub const TLS_OVERHEAD: u64 = 29
+/// Largest plaintext chunk in one frame so an encrypted FIRST fragment stays under MAX_FRAME.
+pub const MAX_PAYLOAD: u64 = MAX_FRAME - 8 - TLS_OVERHEAD
+pub const MAX_MESSAGE: u64 = 8 * 1024 * 1024
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+pub const ERR_SHORT: u16 = 1
+pub const ERR_SIZE: u16 = 2
+pub const ERR_CONT: u16 = 3
+pub const ERR_OVERFLOW: u16 = 4
+
+/// One reassembled AAP message. `body` is the bytes after the 2-byte id.
+pub struct Message {
+    pub channel: u8
+    pub control: bool
+    pub encrypted: bool
+    pub id: u16
+    pub body: Vec<u8>
+}
+
+pub struct Partial {
+    pub declared: u32
+    pub encrypted: bool
+    pub control: bool
+    pub data: Vec<u8>
+}
+
+/// Incremental reassembler. Feed decrypted (or plaintext) frame payloads.
+pub struct Reader {
+    pub buf: std.bytes.Bytes
+    pub partial: Map<u8, Partial>
+}
+
+pub fn Reader.new() -> Reader {
+    Reader { buf: std.bytes.Bytes.new(), partial: Map.new() }
+}
+
+pub fn is_first(flags: u8) -> bool { flags & FLAG_FIRST != 0 }
+pub fn is_last(flags: u8) -> bool { flags & FLAG_LAST != 0 }
+pub fn is_control(flags: u8) -> bool { flags & FLAG_CONTROL != 0 }
+pub fn is_encrypted(flags: u8) -> bool { flags & FLAG_ENCRYPTED != 0 }
+pub fn has_total(flags: u8) -> bool { is_first(flags) && !is_last(flags) }
+
+pub fn plaintext(id: u16, body: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(2 + body.len())
+    out.push_u16_be(id)
+    out.push_bytes(body)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn read_u16_be(data: [u8], at: u64) -> u16 {
+    (data[at].to_u16() << 8) | data[at + 1].to_u16()
+}
+
+pub fn read_u32_be(data: [u8], at: u64) -> u32 {
+    (data[at].to_u32() << 24) | (data[at + 1].to_u32() << 16) | (data[at + 2].to_u32() << 8) | data[at + 3].to_u32()
+}
+
+/// Encode one complete plaintext message into one or more frames (no encryption).
+pub fn encode_plain(channel: u8, control: bool, encrypted: bool, plain: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let length = plain.len()
+    let offset: u64 = 0
+    loop {
+        let remain = length - offset
+        let chunk = if remain > MAX_PAYLOAD { MAX_PAYLOAD } else { remain }
+        let first = offset == 0
+        let last = offset + chunk == length
+        let flags: u8 = (if control { FLAG_CONTROL } else { 0 })
+            | (if encrypted { FLAG_ENCRYPTED } else { 0 })
+            | (if first { FLAG_FIRST } else { 0 })
+            | (if last { FLAG_LAST } else { 0 })
+        out.push_byte(channel)
+        out.push_byte(flags)
+        out.push_u16_be(chunk.to_u16())
+        if first && !last { out.push_u32_be(length.to_u32()) }
+        out.push_bytes(plain[offset..offset + chunk])
+        offset += chunk
+        if offset >= length { break }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Encode frames whose payloads are already the on-wire bytes (encrypted or plain chunks).
+pub fn encode_frame(channel: u8, flags: u8, payload: [u8], total: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(channel)
+    out.push_byte(flags)
+    out.push_u16_be(payload.len().to_u16())
+    if has_total(flags) { out.push_u32_be(total) }
+    out.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn to_message(channel: u8, flags: u8, encrypted: bool, data: [u8]) -> Message fails { Error } {
+    if data.len() < 2 { fail Error { code: ERR_SHORT } }
+    let id = read_u16_be(data, 0)
+    Message {
+        channel,
+        control: is_control(flags),
+        encrypted,
+        id,
+        body: data[2..].to_vec(),
+    }
+}
+
+fn append_bytes(move dst: Vec<u8>, src: [u8]) -> Vec<u8> {
+    for b in src { dst.push(b) }
+    dst
+}
+
+/// Append one already-decrypted frame payload. `declared` is the FIRST-fragment total, else 0.
+pub fn Reader.push_split(mut r: Reader, channel: u8, flags: u8, declared: u32, payload: [u8]) -> Option<Message> fails { Error } {
+    let first = is_first(flags)
+    let last = is_last(flags)
+    if first && last {
+        return .Some(to_message(channel, flags, is_encrypted(flags), payload)?)
+    }
+    if first {
+        if declared.to_u64() > MAX_MESSAGE { fail Error { code: ERR_SIZE } }
+        r.partial.remove(channel)
+        let p = Partial {
+            declared,
+            encrypted: is_encrypted(flags),
+            control: is_control(flags),
+            data: payload.to_vec(),
+        }
+        if p.data.len() > MAX_MESSAGE { fail Error { code: ERR_OVERFLOW } }
+        if declared > 0 && p.data.len() > declared.to_u64() { fail Error { code: ERR_OVERFLOW } }
+        r.partial.insert(channel, move p)
+        return .None
+    }
+    let .Some(existing) = r.partial.remove(channel) else { fail Error { code: ERR_CONT } }
+    let data = append_bytes(move existing.data, payload)
+    if data.len() > MAX_MESSAGE { fail Error { code: ERR_OVERFLOW } }
+    if existing.declared > 0 && data.len() > existing.declared.to_u64() { fail Error { code: ERR_OVERFLOW } }
+    if last {
+        let done_flags = flags | (if existing.control { FLAG_CONTROL } else { 0 })
+        return .Some(to_message(channel, done_flags, existing.encrypted, data.view_of())?)
+    }
+    let p = Partial { declared: existing.declared, encrypted: existing.encrypted, control: existing.control, data: move data }
+    r.partial.insert(channel, move p)
+    .None
+}
+
+pub fn Reader.feed(mut r: Reader, chunk: [u8]) {
+    r.buf.push_bytes(chunk)
+}
+
+/// Parse one complete plaintext frame from `r.buf`. Encrypted payloads must already be decrypted
+/// by the caller; this path is for tests and for the post-decrypt reassembler.
+pub fn Reader.next_plain(mut r: Reader) -> Option<Message> fails { Error } {
+    let data = r.buf.view_of()
+    if data.len() < 4 { return .None }
+    let channel = data[0]
+    let flags = data[1]
+    let size = read_u16_be(data, 2).to_u64()
+    let header = if has_total(flags) { 8 } else { 4 }
+    if data.len() < header + size { return .None }
+    let declared = if has_total(flags) { read_u32_be(data, 4) } else { 0 }
+    if declared.to_u64() > MAX_MESSAGE { fail Error { code: ERR_SIZE } }
+    let payload = data[header..header + size].to_vec()
+    r.buf.consume(header + size)
+    Reader.push_split(mut r, channel, flags, declared, payload.view_of())?
+}
+
+/// Reassemble every complete plaintext frame in `bytes`. Used by the wired proof path.
+pub fn read_plain_messages(bytes: [u8]) -> Vec<Message> fails { Error } {
+    let reader = Reader.new()
+    Reader.feed(mut reader, bytes)
+    let out: Vec<Message> = []
+    loop {
+        let next = Reader.next_plain(mut reader)?
+        let .Some(msg) = next else { break }
+        out.push(msg)
+    }
+    out
+}
+
+/// Pull one frame header+payload from a byte buffer. Returns `.None` when more bytes are needed.
+pub fn take_frame(mut buf: std.bytes.Bytes) -> Option<(u8, u8, u32, Vec<u8>)> fails { Error } {
+    let data = buf.view_of()
+    if data.len() < 4 { return .None }
+    let channel = data[0]
+    let flags = data[1]
+    let size = read_u16_be(data, 2).to_u64()
+    let header = if has_total(flags) { 8 } else { 4 }
+    if data.len() < header + size { return .None }
+    let declared = if has_total(flags) { read_u32_be(data, 4) } else { 0 }
+    if declared.to_u64() > MAX_MESSAGE { fail Error { code: ERR_SIZE } }
+    let payload = data[header..header + size].to_vec()
+    buf.consume(header + size)
+    .Some((channel, flags, declared, payload))
+}
+
+/// Split a plaintext message into on-wire frames, encrypting each chunk when `seal` is set.
+pub fn frame_message(channel: u8, control: bool, encrypted: bool, plain: [u8]) -> Vec<(u8, Vec<u8>, u32)> {
+    let frames: Vec<(u8, Vec<u8>, u32)> = []
+    let length = plain.len()
+    let offset: u64 = 0
+    if length == 0 {
+        let flags: u8 = FLAG_FIRST | FLAG_LAST | (if control { FLAG_CONTROL } else { 0 }) | (if encrypted { FLAG_ENCRYPTED } else { 0 })
+        frames.push((flags, [], 0))
+        return frames
+    }
+    loop {
+        let remain = length - offset
+        let chunk = if remain > MAX_PAYLOAD { MAX_PAYLOAD } else { remain }
+        let first = offset == 0
+        let last = offset + chunk == length
+        let flags: u8 = (if control { FLAG_CONTROL } else { 0 })
+            | (if encrypted { FLAG_ENCRYPTED } else { 0 })
+            | (if first { FLAG_FIRST } else { 0 })
+            | (if last { FLAG_LAST } else { 0 })
+        frames.push((flags, plain[offset..offset + chunk].to_vec(), length.to_u32()))
+        offset += chunk
+        if offset >= length { break }
+    }
+    frames
+}

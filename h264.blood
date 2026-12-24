@@ -1,0 +1,74 @@
+namespace linux_auto.h264
+
+pub struct Nal {
+    pub kind: u8
+    pub bytes: Vec<u8>
+}
+
+fn start_len(data: [u8], at: u64) -> u64 {
+    if at + 3 < data.len() && data[at] == 0 && data[at + 1] == 0 && data[at + 2] == 0 && data[at + 3] == 1 { return 4 }
+    if at + 2 < data.len() && data[at] == 0 && data[at + 1] == 0 && data[at + 2] == 1 { return 3 }
+    0
+}
+
+/// Split an Annex-B byte stream into NAL units, keeping start codes.
+pub fn split_nals(data: [u8]) -> Vec<Nal> {
+    let out: Vec<Nal> = []
+    let n = data.len()
+    let i: u64 = 0
+    // find first start
+    while i < n && start_len(data, i) == 0 { i += 1 }
+    while i < n {
+        let sc = start_len(data, i)
+        if sc == 0 {
+            i += 1
+            continue
+        }
+        let begin = i
+        i += sc
+        while i < n && start_len(data, i) == 0 { i += 1 }
+        if begin + sc < data.len() {
+            let nal_bytes = data[begin..i].to_vec()
+            let kind = data[begin + sc] & 0x1f
+            out.push(Nal { kind, bytes: move nal_bytes })
+        }
+    }
+    out
+}
+
+pub fn is_vcl(kind: u8) -> bool { kind == 1 || kind == 5 }
+pub fn is_config(kind: u8) -> bool { kind == 7 || kind == 8 }
+
+/// Collect SPS+PPS NALs from a stream, Annex-B concatenated.
+pub fn codec_config(data: [u8]) -> Vec<u8> {
+    let nals = split_nals(data)
+    let out = std.bytes.Bytes.new()
+    for nal in nals {
+        if is_config(nal.kind) { out.push_bytes(nal.bytes.view_of()) }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// True when `data` contains an IDR slice.
+pub fn has_idr(data: [u8]) -> bool {
+    let nals = split_nals(data)
+    for nal in nals {
+        if nal.kind == 5 { return true }
+    }
+    false
+}
+
+/// Group NALs into access units. Each VCL NAL closes a unit; config NALs ride with the next VCL.
+pub fn access_units(data: [u8]) -> Vec<Vec<u8>> {
+    let nals = split_nals(data)
+    let units: Vec<Vec<u8>> = []
+    let pending = std.bytes.Bytes.new()
+    for nal in nals {
+        pending.push_bytes(nal.bytes.view_of())
+        if is_vcl(nal.kind) {
+            units.push(std.bytes.Bytes.into_vec(pending.clone()))
+            pending.clear()
+        }
+    }
+    units
+}

@@ -1,0 +1,79 @@
+namespace linux_auto.ids
+
+/// Control-channel message ids.
+pub const VERSION_REQUEST: u16 = 1
+pub const VERSION_RESPONSE: u16 = 2
+pub const ENCAPSULATED_SSL: u16 = 3
+pub const AUTH_COMPLETE: u16 = 4
+pub const SERVICE_DISCOVERY_REQUEST: u16 = 5
+pub const SERVICE_DISCOVERY_RESPONSE: u16 = 6
+pub const CHANNEL_OPEN_REQUEST: u16 = 7
+pub const CHANNEL_OPEN_RESPONSE: u16 = 8
+pub const CHANNEL_CLOSE_NOTIFICATION: u16 = 9
+pub const PING_REQUEST: u16 = 11
+pub const PING_RESPONSE: u16 = 12
+pub const NAV_FOCUS_REQUEST: u16 = 13
+pub const NAV_FOCUS_NOTIFICATION: u16 = 14
+pub const BYEBYE_REQUEST: u16 = 15
+pub const BYEBYE_RESPONSE: u16 = 16
+pub const AUDIO_FOCUS_REQUEST: u16 = 18
+pub const AUDIO_FOCUS_NOTIFICATION: u16 = 19
+pub const FRAMING_ERROR: u16 = 65535
+
+/// Media sink / source ids, shared by video and audio channels.
+pub const MEDIA_DATA: u16 = 0
+pub const MEDIA_CODEC_CONFIG: u16 = 1
+pub const MEDIA_SETUP: u16 = 0x8000
+pub const MEDIA_START: u16 = 0x8001
+pub const MEDIA_STOP: u16 = 0x8002
+pub const MEDIA_CONFIG: u16 = 0x8003
+pub const MEDIA_ACK: u16 = 0x8004
+pub const VIDEO_FOCUS_REQUEST: u16 = 0x8007
+pub const VIDEO_FOCUS_NOTIFICATION: u16 = 0x8008
+
+/// Input source ids.
+pub const INPUT_REPORT: u16 = 0x8001
+pub const KEY_BINDING_REQUEST: u16 = 0x8002
+pub const KEY_BINDING_RESPONSE: u16 = 0x8003
+
+/// Sensor source ids.
+pub const SENSOR_REQUEST: u16 = 0x8001
+pub const SENSOR_RESPONSE: u16 = 0x8002
+pub const SENSOR_BATCH: u16 = 0x8003
+
+pub const CODEC_H264_BP: i32 = 3
+pub const CODEC_PCM: i32 = 1
+pub const AUDIO_STREAM_MEDIA: i32 = 3
+pub const AUDIO_STREAM_GUIDANCE: i32 = 1
+pub const VIDEO_FOCUS_PROJECTED: i32 = 1
+
+pub const ACTION_DOWN: u32 = 0
+pub const ACTION_UP: u32 = 1
+pub const ACTION_MOVED: u32 = 2
+
+/// Phone protocol versions answered during negotiation.
+pub const PROTOCOL_MAJOR: u16 = 1
+pub const PROTOCOL_MINOR: u16 = 7
+
+pub fn version_reply(major: u16, minor: u16) -> (u16, u16) {
+    if major < 1 || (major == 1 && minor <= 7) { (1, 7) } else { (6, 2) }
+}
+
+pub fn resolution_of(code: u32) -> (u32, u32) {
+    match code {
+        1 => (800, 480),
+        2 => (1280, 720),
+        3 => (1920, 1080),
+        4 => (2560, 1440),
+        5 => (3840, 2160),
+        6 => (720, 1280),
+        7 => (1080, 1920),
+        8 => (1440, 2560),
+        9 => (2160, 3840),
+        _ => (1280, 720),
+    }
+}
+
+pub fn fps_of(code: u32) -> u32 {
+    if code == 1 { 60 } else { 30 }
+}
