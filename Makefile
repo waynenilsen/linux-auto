@@ -22,7 +22,7 @@ C_EXAMPLE := $(BUILDDIR)/ffi_c_example
 CXX_EXAMPLE := $(BUILDDIR)/ffi_cpp_example
 RUST_EXAMPLE := $(BUILDDIR)/ffi_rust_example
 
-LDFLAGS_PRIVATE := -lssl -lcrypto -lX11 -lXtst -lbluetooth -ldl -lpthread -lm
+LDFLAGS_PRIVATE := -lssl -lcrypto -lX11 -lXtst -lbluetooth -lwayland-client -lxkbcommon -ldl -lpthread -lm
 
 .PHONY: all cli lib pc examples test test-ffi test-blood check lint clean install
 

@@ -204,7 +204,7 @@ That writes:
 
 - `include/linux_auto.h` — C99/C11 header (`extern "C"`, opaque handles, `la_error_t`)
 - `lib/liblinux_auto.so` — shared library
-- `lib/liblinux_auto.a` — static archive (link OpenSSL, X11, and Bluetooth yourself; see pkg-config)
+- `lib/liblinux_auto.a` — static archive (link OpenSSL, X11, Wayland, and Bluetooth yourself; see pkg-config)
 
 ```sh
 cc -std=c11 -Iinclude examples/ffi_c/main.c -Llib -llinux_auto -o /tmp/la-c
@@ -269,7 +269,7 @@ blood test --timeout 90
 make test-ffi
 ```
 
-Covered paths: AAP framing and fragmentation, protobuf discovery and touch reports, TLS handshake with the mock head unit, service discovery and channel open, touch-to-monitor mapping, Wayland DPI/scale mapping, backend selection (`auto`/`wayland`/`x11`), gesture classification, WPP frames, wired one-frame loopback, wireless bootstrap, TCP H.264 loopback, the XFCE capture plus touch path, the headless Wayland session plus H.264 plus touch path, and runtime certificate import/status/clear (including mismatched keys, corrupted PEM, expired certs, `0600` key permissions, and an AAP mutual-TLS loopback with an imported identity).
+Covered paths: AAP framing and fragmentation, protobuf discovery and touch reports, TLS handshake with the mock head unit, service discovery and channel open, touch-to-monitor mapping, Wayland DPI/scale mapping, backend selection (`auto`/`wayland`/`x11`), gesture classification, WPP frames, wired one-frame loopback, wireless bootstrap, TCP H.264 loopback, the XFCE capture plus touch path, the headless Wayland session plus H.264 plus touch path, runtime certificate import/status/clear (including mismatched keys, corrupted PEM, expired certs, `0600` key permissions, and an AAP mutual-TLS loopback with an imported identity), and the C ABI (`make lib` / `make test-ffi`) for C, C++, and Rust embedders.
 
 ## Known limitations
 

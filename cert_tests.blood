@@ -276,7 +276,7 @@ test "aap auth status -3 is a head-unit certificate refusal" {
 }
 
 test "aap mutual-tls loopback uses an imported custom cert" {
-    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } {
         let dir = std.test.TempDir.with_prefix("linux-auto-cert-loop")?
         defer std.test.TempDir.close_quiet(move dir)
         let _ = linux_auto.certs.generate(dir.path(), "custom-loop")?

@@ -151,6 +151,24 @@ pub fn la_tls_open(client: bool, cert: [u8], key: [u8]) -> u64 {
     }
 }
 
+@export("la_tls_open_ca")
+pub fn la_tls_open_ca(client: bool, cert: [u8], key: [u8], ca: [u8]) -> u64 {
+    provide { linux_auto.tls.Native, Heap } {
+        if cert.len() == 0 || key.len() == 0 {
+            Heap.la__set_error(ERR_INVALID_ARG)
+            return 0
+        }
+        let sess = linux_auto.tls.open_ca(client, cert, key, ca) ?? {
+            Heap.la__set_error(ERR_TLS)
+            return 0
+        }
+        let wrap = FfiTls { sess }
+        let h = std.hot.box_new_shared<FfiTls>(move wrap)
+        if h == 0 { Heap.la__set_error(ERR_NOMEM) } else { Heap.la__set_error(OK) }
+        h
+    }
+}
+
 @export("la_tls_close")
 pub fn la_tls_close(h: u64) {
     if h == 0 { return }
@@ -184,6 +202,17 @@ pub fn la_tls_done(h: u64) -> bool {
         let d = linux_auto.tls.done(w.sess)
         let _ = std.hot.box_put<FfiTls>(h, move w)
         d
+    }
+}
+
+@export("la_tls_last_alert")
+pub fn la_tls_last_alert(h: u64) -> i32 {
+    provide { linux_auto.tls.Native, Heap } {
+        if h == 0 { return 0 }
+        let .Some(w) = std.hot.try_box_take<FfiTls>(h) else { return 0 }
+        let alert = linux_auto.tls.last_alert(w.sess)
+        let _ = std.hot.box_put<FfiTls>(h, move w)
+        alert
     }
 }
 

@@ -19,9 +19,20 @@ pub struct FfiHu {
     pub hu: linux_auto.headunit.HeadUnit
 }
 
-priv fn identity_of(c: FfiConfig, phone: bool) -> Option<linux_auto.certs.Identity> needs { std.sys.Host } {
+priv fn check_identity(move id: linux_auto.certs.Identity, allow_expired: bool) -> Option<linux_auto.certs.Identity> needs { linux_auto.tls.Native } {
+    let report = linux_auto.certs.inspect(id.cert_pem.view_of(), id.key_pem.view_of(), id.ca_pem.view_of()) ?? { return .None }
+    linux_auto.certs.accept(report, allow_expired) ?? { return .None }
+    .Some(id)
+}
+
+priv fn identity_of(c: FfiConfig, phone: bool) -> Option<linux_auto.certs.Identity> needs { std.sys.Host, linux_auto.tls.Native } {
     if c.cert.len() > 0 && c.key.len() > 0 {
-        return .Some(linux_auto.certs.Identity { cert_pem: c.cert.clone(), key_pem: c.key.clone() })
+        let id = linux_auto.certs.Identity { cert_pem: c.cert.clone(), key_pem: c.key.clone(), ca_pem: c.ca.clone() }
+        return check_identity(move id, c.allow_expired)
+    }
+    if c.cert_mode == "custom" {
+        let id = linux_auto.certs.load_store(linux_auto.certs.store_dir()) ?? { return .None }
+        return check_identity(move id, c.allow_expired)
     }
     let dir = if c.cert_dir.is_empty() { "/tmp/linux-auto-certs" } else { c.cert_dir.clone() }
     if phone {
@@ -64,7 +75,19 @@ priv fn drain_callbacks(mut s: FfiSession) needs { Heap } {
 priv fn map_session_err(code: u16) -> i32 {
     if code == linux_auto.session.ERR_TLS { ERR_TLS }
     else if code == linux_auto.session.ERR_AUTH { ERR_AUTH }
+    else if code == linux_auto.session.ERR_TLS_BAD_CERT { ERR_TLS_BAD_CERT }
+    else if code == linux_auto.session.ERR_TLS_CLOCK { ERR_TLS_CLOCK }
+    else if code == linux_auto.session.ERR_TLS_DROP { ERR_TLS_DROP }
     else { ERR_PROTO }
+}
+
+priv fn open_phone(id: linux_auto.certs.Identity) -> Option<linux_auto.session.Phone> needs { linux_auto.tls.Native } {
+    if id.ca_pem.len() == 0 {
+        let phone = linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of()) ?? { return .None }
+        return .Some(phone)
+    }
+    let phone = linux_auto.session.Phone.open_ca(id.cert_pem.view_of(), id.key_pem.view_of(), id.ca_pem.view_of()) ?? { return .None }
+    .Some(phone)
 }
 
 @export("la_session_create")
@@ -82,7 +105,11 @@ pub fn la_session_create(cfg: u64) -> u64 {
             snapshot.fps = c.fps
             snapshot.cert = c.cert.clone()
             snapshot.key = c.key.clone()
+            snapshot.ca = c.ca.clone()
             snapshot.cert_dir = c.cert_dir.clone()
+            snapshot.cert_mode = c.cert_mode.clone()
+            snapshot.allow_expired = c.allow_expired
+            snapshot.backend = c.backend
             snapshot.label = c.label.clone()
             snapshot.device_name = c.device_name.clone()
             put_cfg(cfg, move c)
@@ -91,7 +118,7 @@ pub fn la_session_create(cfg: u64) -> u64 {
             Heap.la__set_error(ERR_IO)
             return 0
         }
-        let phone = linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of()) ?? {
+        let .Some(phone) = open_phone(id) else {
             Heap.la__set_error(ERR_TLS)
             return 0
         }
@@ -341,7 +368,10 @@ pub fn la_hu_create(cfg: u64) -> u64 {
             snapshot.dpi = c.dpi
             snapshot.cert = c.cert.clone()
             snapshot.key = c.key.clone()
+            snapshot.ca = c.ca.clone()
             snapshot.cert_dir = c.cert_dir.clone()
+            snapshot.cert_mode = c.cert_mode.clone()
+            snapshot.allow_expired = c.allow_expired
             put_cfg(cfg, move c)
         }
         let .Some(id) = identity_of(snapshot, false) else {
@@ -447,6 +477,24 @@ pub fn la_hu_frames(h: u64) -> u32 {
     let n = w.hu.frames
     let _ = std.hot.box_put<FfiHu>(h, move w)
     n
+}
+
+@export("la_session_tls_alert")
+pub fn la_session_tls_alert(h: u64) -> i32 needs { Heap } {
+    if h == 0 { return 0 }
+    let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return 0 }
+    let alert = s.phone.tls_alert
+    let _ = std.hot.box_put<FfiSession>(h, move s)
+    alert
+}
+
+@export("la_session_auth_status")
+pub fn la_session_auth_status(h: u64) -> i32 needs { Heap } {
+    if h == 0 { return 0 }
+    let .Some(s) = std.hot.try_box_take<FfiSession>(h) else { return 0 }
+    let status = s.phone.auth_status
+    let _ = std.hot.box_put<FfiSession>(h, move s)
+    status
 }
 
 @export("la_hu_video_started")

@@ -30,6 +30,13 @@ pub const ERR_OVERFLOW: i32 = 12
 pub const ERR_SHORT: i32 = 13
 pub const ERR_INTERNAL: i32 = 14
 pub const ERR_AGAIN: i32 = 15
+pub const ERR_TLS_BAD_CERT: i32 = 16
+pub const ERR_TLS_CLOCK: i32 = 17
+pub const ERR_TLS_DROP: i32 = 18
+
+pub const BACKEND_AUTO: i32 = 0
+pub const BACKEND_WAYLAND: i32 = 1
+pub const BACKEND_X11: i32 = 2
 
 @repr(C) @derive(Copy)
 pub struct LaBuffer {
@@ -93,7 +100,11 @@ pub struct FfiConfig {
     pub display: bool
     pub cert: Vec<u8>
     pub key: Vec<u8>
+    pub ca: Vec<u8>
     pub cert_dir: str
+    pub cert_mode: str
+    pub allow_expired: bool
+    pub backend: i32
     pub label: str
     pub device_name: str
     pub host: str
@@ -111,7 +122,11 @@ pub fn FfiConfig.defaults() -> FfiConfig {
         display: false,
         cert: [],
         key: [],
+        ca: [],
         cert_dir: "/tmp/linux-auto-certs",
+        cert_mode: "self-signed",
+        allow_expired: false,
+        backend: BACKEND_AUTO,
         label: "linux-auto",
         device_name: "Linux Auto",
         host: "127.0.0.1",
@@ -190,6 +205,9 @@ pub fn la_error_string(code: i32) -> std.ffi.CStr {
     if code == ERR_SHORT { return c"short buffer" }
     if code == ERR_INTERNAL { return c"internal error" }
     if code == ERR_AGAIN { return c"try again" }
+    if code == ERR_TLS_BAD_CERT { return c"head unit refused certificate" }
+    if code == ERR_TLS_CLOCK { return c"certificate expired or not yet valid" }
+    if code == ERR_TLS_DROP { return c"tls handshake dropped" }
     c"unknown error"
 }
 
@@ -277,6 +295,7 @@ pub fn la_config_set_cert_dir(h: u64, dir: Option<std.ffi.CStr>) -> i32 needs { 
 pub fn la_config_set_cert_pem(h: u64, pem: [u8]) -> i32 needs { Heap } {
     let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
     c.cert = pem.to_vec()
+    if c.cert.len() > 0 && c.key.len() > 0 { c.cert_mode = "custom" }
     put_cfg(h, move c)
     ok()
 }
@@ -285,6 +304,48 @@ pub fn la_config_set_cert_pem(h: u64, pem: [u8]) -> i32 needs { Heap } {
 pub fn la_config_set_key_pem(h: u64, pem: [u8]) -> i32 needs { Heap } {
     let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
     c.key = pem.to_vec()
+    if c.cert.len() > 0 && c.key.len() > 0 { c.cert_mode = "custom" }
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_ca_pem")
+pub fn la_config_set_ca_pem(h: u64, pem: [u8]) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.ca = pem.to_vec()
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_cert_mode")
+pub fn la_config_set_cert_mode(h: u64, mode: Option<std.ffi.CStr>) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    let text = cstr_to_str(mode)
+    if text != "self-signed" && text != "custom" {
+        put_cfg(h, move c)
+        return err(ERR_INVALID_ARG)
+    }
+    c.cert_mode = text
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_allow_expired")
+pub fn la_config_set_allow_expired(h: u64, on: bool) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.allow_expired = on
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_backend")
+pub fn la_config_set_backend(h: u64, backend: i32) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    if backend != BACKEND_AUTO && backend != BACKEND_WAYLAND && backend != BACKEND_X11 {
+        put_cfg(h, move c)
+        return err(ERR_INVALID_ARG)
+    }
+    c.backend = backend
     put_cfg(h, move c)
     ok()
 }

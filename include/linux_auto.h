@@ -88,8 +88,15 @@ enum {
     LA_ERR_OVERFLOW = 12,
     LA_ERR_SHORT = 13,
     LA_ERR_INTERNAL = 14,
-    LA_ERR_AGAIN = 15
+    LA_ERR_AGAIN = 15,
+    LA_ERR_TLS_BAD_CERT = 16,
+    LA_ERR_TLS_CLOCK = 17,
+    LA_ERR_TLS_DROP = 18
 };
+
+#define LA_BACKEND_AUTO    0
+#define LA_BACKEND_WAYLAND 1
+#define LA_BACKEND_X11     2
 
 /** Thread-local last `la_error_t` (0 if the previous call succeeded). */
 extern la_error_t la_last_error(void);
@@ -177,6 +184,12 @@ extern la_error_t la_config_set_display(la_config_t *cfg, bool on);
 extern la_error_t la_config_set_cert_dir(la_config_t *cfg, const char *dir);
 extern la_error_t la_config_set_cert_pem(la_config_t *cfg, const uint8_t *pem, size_t len);
 extern la_error_t la_config_set_key_pem(la_config_t *cfg, const uint8_t *pem, size_t len);
+extern la_error_t la_config_set_ca_pem(la_config_t *cfg, const uint8_t *pem, size_t len);
+/** `mode` is `"self-signed"` (default) or `"custom"` (imported store or PEM). */
+extern la_error_t la_config_set_cert_mode(la_config_t *cfg, const char *mode);
+extern la_error_t la_config_set_allow_expired(la_config_t *cfg, bool on);
+/** `backend` is `LA_BACKEND_AUTO`, `LA_BACKEND_WAYLAND`, or `LA_BACKEND_X11`. */
+extern la_error_t la_config_set_backend(la_config_t *cfg, int32_t backend);
 extern la_error_t la_config_set_device_name(la_config_t *cfg, const char *name);
 extern la_error_t la_config_set_label(la_config_t *cfg, const char *label);
 extern la_error_t la_config_set_host(la_config_t *cfg, const char *host);
@@ -262,6 +275,10 @@ extern la_error_t la_session_push_audio(la_session_t *s, uint64_t ts_us,
 
 extern int32_t la_session_state(const la_session_t *s);
 extern la_error_t la_session_info(const la_session_t *s, la_session_info_t *out);
+/** Last TLS alert description (0 if none). Matches handshake diagnostics. */
+extern int32_t la_session_tls_alert(const la_session_t *s);
+/** AAP AUTH_COMPLETE status (0 if none; `-3` is head-unit cert refusal). */
+extern int32_t la_session_auth_status(const la_session_t *s);
 
 /** Bind a non-blocking fd. `kind` is `LA_FD_TCP`, `LA_FD_RAW`, or `LA_FD_ONE_FRAME`. */
 extern la_error_t la_session_set_fd(la_session_t *s, int32_t fd, int32_t kind);
@@ -356,7 +373,11 @@ typedef struct la_tls la_tls_t;
 
 extern la_tls_t *la_tls_open(bool client, const uint8_t *cert, size_t cert_len,
                              const uint8_t *key, size_t key_len);
+extern la_tls_t *la_tls_open_ca(bool client, const uint8_t *cert, size_t cert_len,
+                                const uint8_t *key, size_t key_len,
+                                const uint8_t *ca, size_t ca_len);
 extern void la_tls_close(la_tls_t *t);
+extern int32_t la_tls_last_alert(const la_tls_t *t);
 extern la_error_t la_tls_handshake(la_tls_t *t, const uint8_t *in, size_t in_len,
                                    la_buffer_t *out);
 extern bool la_tls_done(const la_tls_t *t);

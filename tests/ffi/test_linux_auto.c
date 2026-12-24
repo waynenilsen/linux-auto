@@ -78,6 +78,14 @@ static int test_config(void) {
     CHECK_OK(la_config_set_fps(cfg, 30));
     CHECK_OK(la_config_set_display(cfg, false));
     CHECK_OK(la_config_set_cert_dir(cfg, "/tmp/linux-auto-ffi-test-certs"));
+    CHECK_OK(la_config_set_backend(cfg, LA_BACKEND_WAYLAND));
+    CHECK_OK(la_config_set_backend(cfg, LA_BACKEND_AUTO));
+    CHECK(la_config_set_backend(cfg, 99) == LA_ERR_INVALID_ARG);
+    CHECK_OK(la_config_set_cert_mode(cfg, "self-signed"));
+    CHECK_OK(la_config_set_cert_mode(cfg, "custom"));
+    CHECK(la_config_set_cert_mode(cfg, "bogus") == LA_ERR_INVALID_ARG);
+    CHECK_OK(la_config_set_allow_expired(cfg, true));
+    CHECK(strstr(la_error_string(LA_ERR_TLS_BAD_CERT), "certificate") != NULL);
     la_config_destroy(cfg);
     return 0;
 }

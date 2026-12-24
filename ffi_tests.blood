@@ -36,6 +36,10 @@ test "ffi config lifecycle" {
         assert cfg != 0
         assert linux_auto.ffi.la_config_set_size(cfg, 800, 480) == 0
         assert linux_auto.ffi.la_config_set_dpi(cfg, 160) == 0
+        assert linux_auto.ffi.la_config_set_backend(cfg, linux_auto.ffi.BACKEND_WAYLAND) == 0
+        assert linux_auto.ffi.la_config_set_backend(cfg, 99) == linux_auto.ffi.ERR_INVALID_ARG
+        assert linux_auto.ffi.la_config_set_cert_mode(cfg, .Some(c"custom")) == 0
+        assert linux_auto.ffi.la_config_set_allow_expired(cfg, true) == 0
         linux_auto.ffi.la_config_destroy(cfg)
     }
 }
