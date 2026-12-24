@@ -352,6 +352,7 @@ A session handle is not safe for concurrent use. Distinct handles may run on dif
 ```sh
 blood test --timeout 90
 make test-ffi
+make test-blood-lib
 ```
 
 Covered paths: AAP framing and fragmentation, protobuf discovery and touch reports, TLS handshake with the mock head unit, service discovery and channel open (including PCM and AAC-LC audio configs, AudioSpecificConfig, and Audio Focus request/notification), touch-to-monitor mapping, Wayland DPI/scale mapping, backend selection (`auto`/`wayland`/`x11`), audio backend selection (`auto`/`pipewire`/`pulse`/`none`) and monitor-sink capture args that never pin the default mic, gesture classification, WPP frames, wired one-frame loopback, wireless bootstrap, TCP H.264 loopback, the XFCE capture plus touch path, the headless Wayland session plus H.264 plus touch path, runtime certificate import/status/clear (including mismatched keys, corrupted PEM, expired certs, `0600` key permissions, and an AAP mutual-TLS loopback with an imported identity), and the C ABI (`make lib` / `make test-ffi`, shared and static) for C, C++, and Rust embedders including `on_audio_config`, `la_session_push_audio_frame`, and `la_session_request_audio_focus`.
