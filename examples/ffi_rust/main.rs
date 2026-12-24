@@ -64,7 +64,7 @@ fn main() {
         let ver = cstr(la_version());
         println!("linux-auto {ver} (abi {})", la_abi_version());
         assert!(!ver.is_empty());
-        assert_eq!(la_abi_version(), 1);
+        assert_eq!(la_abi_version(), 2);
 
         let cfg = la_config_default();
         assert!(!cfg.is_null(), "{}", cstr(la_error_string(la_last_error())));

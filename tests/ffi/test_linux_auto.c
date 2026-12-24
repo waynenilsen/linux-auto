@@ -6,10 +6,16 @@
 static int g_video;
 static int g_touch;
 static int g_state;
+static int g_audio;
+static int g_focus;
 static uint32_t g_touch_x;
 static uint32_t g_touch_y;
 static uint32_t g_touch_action;
 static int32_t g_last_state = -1;
+static int32_t g_audio_codec;
+static uint32_t g_audio_rate;
+static uint32_t g_audio_channels;
+static int32_t g_focus_state;
 
 static void on_video(void *user, uint32_t w, uint32_t h, uint32_t dpi, uint32_t fps) {
     (void)user;
@@ -31,6 +37,21 @@ static void on_state(void *user, int32_t old_state, int32_t new_state) {
     (void)old_state;
     g_state += 1;
     g_last_state = new_state;
+}
+
+static void on_audio(void *user, const la_audio_config_t *cfg) {
+    (void)user;
+    if (!cfg) return;
+    g_audio += 1;
+    g_audio_codec = cfg->codec;
+    g_audio_rate = cfg->sample_rate;
+    g_audio_channels = cfg->channels;
+}
+
+static void on_focus(void *user, int32_t focus_state) {
+    (void)user;
+    g_focus += 1;
+    g_focus_state = focus_state;
 }
 
 static int fail_at(const char *file, int line, const char *what) {
@@ -81,6 +102,15 @@ static int test_config(void) {
     CHECK_OK(la_config_set_backend(cfg, LA_BACKEND_WAYLAND));
     CHECK_OK(la_config_set_backend(cfg, LA_BACKEND_AUTO));
     CHECK(la_config_set_backend(cfg, 99) == LA_ERR_INVALID_ARG);
+    CHECK_OK(la_config_set_audio_backend(cfg, LA_AUDIO_PIPEWIRE));
+    CHECK_OK(la_config_set_audio_backend(cfg, LA_AUDIO_PULSE));
+    CHECK_OK(la_config_set_audio_backend(cfg, LA_AUDIO_NONE));
+    CHECK_OK(la_config_set_audio_backend(cfg, LA_AUDIO_AUTO));
+    CHECK(la_config_set_audio_backend(cfg, 99) == LA_ERR_INVALID_ARG);
+    CHECK_OK(la_config_set_audio_codec(cfg, LA_CODEC_PCM));
+    CHECK_OK(la_config_set_audio_codec(cfg, LA_CODEC_AAC_LC));
+    CHECK_OK(la_config_set_audio_codec(cfg, LA_CODEC_AUTO));
+    CHECK(la_config_set_audio_codec(cfg, 99) == LA_ERR_INVALID_ARG);
     CHECK_OK(la_config_set_cert_mode(cfg, "self-signed"));
     CHECK_OK(la_config_set_cert_mode(cfg, "custom"));
     CHECK(la_config_set_cert_mode(cfg, "bogus") == LA_ERR_INVALID_ARG);
@@ -140,6 +170,8 @@ static int test_session_loopback(void) {
     CHECK_OK(la_config_set_size(cfg, 1280, 720));
     CHECK_OK(la_config_set_cert_dir(cfg, "/tmp/linux-auto-ffi-test-certs"));
     CHECK_OK(la_config_set_display(cfg, false));
+    CHECK_OK(la_config_set_audio_backend(cfg, LA_AUDIO_NONE));
+    CHECK_OK(la_config_set_audio_codec(cfg, LA_CODEC_PCM));
 
     la_session_t *phone = la_session_create(cfg);
     CHECK(phone != NULL);
@@ -151,6 +183,8 @@ static int test_session_loopback(void) {
     cb.on_video_config = on_video;
     cb.on_touch_event = on_touch;
     cb.on_state_change = on_state;
+    cb.on_audio_config = on_audio;
+    cb.on_audio_focus = on_focus;
     CHECK_OK(la_session_set_callbacks(phone, &cb));
 
     CHECK_OK(la_hu_begin(hu));
@@ -170,6 +204,24 @@ static int test_session_loopback(void) {
     CHECK_OK(la_session_info(phone, &info));
     CHECK(info.width == 1280 && info.height == 720);
     CHECK(info.video_started == 1);
+    CHECK(g_audio > 0);
+    CHECK(g_audio_codec == LA_CODEC_PCM);
+    CHECK(g_audio_rate == 48000 && g_audio_channels == 2);
+
+    for (i = 0; i < 16; i++) {
+        if (pump(phone, hu) != 0) return 1;
+        if (g_focus > 0) break;
+    }
+    CHECK(g_focus > 0);
+    CHECK(g_focus_state == LA_AUDIO_FOCUS_STATE_GAIN);
+
+    uint8_t pcm[640];
+    memset(pcm, 0, sizeof(pcm));
+    la_error_t audio_rc = la_session_push_audio_frame(phone, 2000, pcm, sizeof(pcm));
+    CHECK(audio_rc == LA_OK || audio_rc == LA_ERR_STATE);
+    if (pump(phone, hu) != 0) return 1;
+    CHECK_OK(la_session_request_audio_focus(phone, LA_AUDIO_FOCUS_RELEASE));
+    if (pump(phone, hu) != 0) return 1;
 
     CHECK_OK(la_hu_send_touch(hu, 100, 40, LA_ACTION_DOWN));
     for (i = 0; i < 16; i++) {

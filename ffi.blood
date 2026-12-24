@@ -9,9 +9,11 @@ pub shareable extern service Heap {
     fn la__cb_touch(cb: u64, user: u64, action: u32, x: u32, y: u32) = "la__cb_touch"
     fn la__cb_key(cb: u64, user: u64, keycode: u32, down: u8) = "la__cb_key"
     fn la__cb_state(cb: u64, user: u64, old_state: i32, new_state: i32) = "la__cb_state"
+    fn la__cb_audio_config(cb: u64, user: u64, codec: i32, rate: u32, bits: u32, ch: u32, stream: i32) = "la__cb_audio_config"
+    fn la__cb_audio_focus(cb: u64, user: u64, state: i32) = "la__cb_audio_focus"
 }
 
-pub const ABI: u32 = 1
+pub const ABI: u32 = 2
 pub const VERSION: str = "0.1.0"
 
 pub const OK: i32 = 0
@@ -38,6 +40,15 @@ pub const BACKEND_AUTO: i32 = 0
 pub const BACKEND_WAYLAND: i32 = 1
 pub const BACKEND_X11: i32 = 2
 
+pub const AUDIO_AUTO: i32 = 0
+pub const AUDIO_PIPEWIRE: i32 = 1
+pub const AUDIO_PULSE: i32 = 2
+pub const AUDIO_NONE: i32 = 3
+
+pub const CODEC_AUTO: i32 = 0
+pub const CODEC_PCM: i32 = 1
+pub const CODEC_AAC_LC: i32 = 2
+
 @repr(C) @derive(Copy)
 pub struct LaBuffer {
     pub data: u64
@@ -51,6 +62,8 @@ pub struct LaCallbacks {
     pub on_touch_event: u64
     pub on_key_event: u64
     pub on_state_change: u64
+    pub on_audio_config: u64
+    pub on_audio_focus: u64
 }
 
 @repr(C) @derive(Copy)
@@ -105,6 +118,8 @@ pub struct FfiConfig {
     pub cert_mode: str
     pub allow_expired: bool
     pub backend: i32
+    pub audio_backend: i32
+    pub audio_codec: i32
     pub label: str
     pub device_name: str
     pub host: str
@@ -127,6 +142,8 @@ pub fn FfiConfig.defaults() -> FfiConfig {
         cert_mode: "self-signed",
         allow_expired: false,
         backend: BACKEND_AUTO,
+        audio_backend: AUDIO_AUTO,
+        audio_codec: CODEC_AUTO,
         label: "linux-auto",
         device_name: "Linux Auto",
         host: "127.0.0.1",
@@ -346,6 +363,30 @@ pub fn la_config_set_backend(h: u64, backend: i32) -> i32 needs { Heap } {
         return err(ERR_INVALID_ARG)
     }
     c.backend = backend
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_audio_backend")
+pub fn la_config_set_audio_backend(h: u64, backend: i32) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    if backend != AUDIO_AUTO && backend != AUDIO_PIPEWIRE && backend != AUDIO_PULSE && backend != AUDIO_NONE {
+        put_cfg(h, move c)
+        return err(ERR_INVALID_ARG)
+    }
+    c.audio_backend = backend
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_audio_codec")
+pub fn la_config_set_audio_codec(h: u64, codec: i32) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    if codec != CODEC_AUTO && codec != CODEC_PCM && codec != CODEC_AAC_LC {
+        put_cfg(h, move c)
+        return err(ERR_INVALID_ARG)
+    }
+    c.audio_codec = codec
     put_cfg(h, move c)
     ok()
 }

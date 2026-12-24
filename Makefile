@@ -18,6 +18,7 @@ A := $(LIBDIR)/liblinux_auto.a
 PC := linux-auto.pc
 CLI := linux-auto
 C_TEST := $(BUILDDIR)/test_linux_auto
+C_TEST_STATIC := $(BUILDDIR)/test_linux_auto_static
 C_EXAMPLE := $(BUILDDIR)/ffi_c_example
 CXX_EXAMPLE := $(BUILDDIR)/ffi_cpp_example
 RUST_EXAMPLE := $(BUILDDIR)/ffi_rust_example
@@ -74,6 +75,10 @@ $(C_TEST): tests/ffi/test_linux_auto.c $(SO) include/linux_auto.h
 	mkdir -p $(BUILDDIR)
 	$(CC) -std=c11 -Wall -Wextra -I$(INCDIR) tests/ffi/test_linux_auto.c -L$(LIBDIR) -llinux_auto -o $@
 
+$(C_TEST_STATIC): tests/ffi/test_linux_auto.c $(A) include/linux_auto.h
+	mkdir -p $(BUILDDIR)
+	$(CC) -std=c11 -Wall -Wextra -I$(INCDIR) tests/ffi/test_linux_auto.c $(A) $(LDFLAGS_PRIVATE) -o $@
+
 check:
 	$(BLOOD) check
 
@@ -83,8 +88,9 @@ lint:
 test-blood:
 	$(BLOOD) test --timeout 90
 
-test-ffi: $(C_TEST) $(C_EXAMPLE) $(CXX_EXAMPLE) $(RUST_EXAMPLE)
+test-ffi: $(C_TEST) $(C_TEST_STATIC) $(C_EXAMPLE) $(CXX_EXAMPLE) $(RUST_EXAMPLE)
 	LD_LIBRARY_PATH=$(CURDIR)/$(LIBDIR):$$LD_LIBRARY_PATH ./$(C_TEST)
+	./$(C_TEST_STATIC)
 	LD_LIBRARY_PATH=$(CURDIR)/$(LIBDIR):$$LD_LIBRARY_PATH ./$(C_EXAMPLE)
 	LD_LIBRARY_PATH=$(CURDIR)/$(LIBDIR):$$LD_LIBRARY_PATH ./$(CXX_EXAMPLE)
 	if [ -x $(RUST_EXAMPLE) ]; then LD_LIBRARY_PATH=$(CURDIR)/$(LIBDIR):$$LD_LIBRARY_PATH ./$(RUST_EXAMPLE); fi

@@ -2,7 +2,7 @@
 
 `linux-auto` is a Linux reimplementation of the phone side of Android Auto, written in [Blood](https://github.com/anomalyco/blood). A car head unit, or a desktop head-unit simulator, sees this machine as the phone. The negotiated display is a dedicated second screen: a headless Wayland session by default when a wlroots compositor is installed, or Xvfb plus XFCE. The car surface is touch-only: taps, holds, drags, and scrolls are injected into that screen. The laptop keyboard stays on the primary display. This program does not start an on-screen keyboard. It does not steal windows from the laptop's existing desktop.
 
-The protocol follows the phone role in [AARE](https://github.com/prototux/AARE): version negotiation, TLS 1.2 inside `ENCAPSULATED_SSL`, service discovery, H.264 video, touch input, sensors, and PCM audio.
+The protocol follows the phone role in [AARE](https://github.com/prototux/AARE): version negotiation, TLS 1.2 inside `ENCAPSULATED_SSL`, service discovery, H.264 video, touch input, sensors, Audio Focus, and PCM or AAC-LC audio.
 
 ## Blood
 
@@ -36,7 +36,7 @@ sudo apt-get install -y \
   xvfb xfce4 xfce4-terminal xfwm4 xfce4-panel xfdesktop4 \
   labwc wlr-randr grim wf-recorder \
   ffmpeg openssl \
-  pulseaudio-utils
+  pulseaudio-utils pipewire-bin pipewire-pulse
 ```
 
 `labwc` is the preferred headless compositor. `sway` is a working fallback (`sudo apt-get install -y sway`). `grim` takes stills; `wf-recorder` is the fast H.264 path. If `wf-recorder` is missing, `linux-auto` captures with native `wlr-screencopy` and encodes through `ffmpeg`.
@@ -47,7 +47,7 @@ Optional, for a real car or a wireless proof on hardware:
 sudo apt-get install -y bluez network-manager
 ```
 
-Runtime tools used by the daemon: `labwc` or `sway` plus `wlr-randr`/`grim`/`wf-recorder` for Wayland; `Xvfb`, `xfce4-panel`, `xfwm4`, `xfdesktop`, `xfce4-terminal`, `xfconf-query` for X11; and `dbus-daemon`, `ffmpeg` with libx264, `openssl`, and `parec` when PulseAudio or PipeWire-Pulse is running. If no audio server is available, the phone sends PCM silence so the head unit's audio sink stays open.
+Runtime tools used by the daemon: `labwc` or `sway` plus `wlr-randr`/`grim`/`wf-recorder` for Wayland; `Xvfb`, `xfce4-panel`, `xfwm4`, `xfdesktop`, `xfce4-terminal`, `xfconf-query` for X11; `dbus-daemon`, `ffmpeg` with libx264 (and AAC-LC when `--audio-codec auto|aac`), `openssl`; and for desktop audio capture `pw-cat`/`pw-cli` (PipeWire) or `pactl`/`parec` (PulseAudio / PipeWire-Pulse). If no audio server is reachable, or you pass `--audio none`, the phone sends paced silence so the head unit's audio sink stays open.
 
 ## Desktop head unit
 
@@ -57,6 +57,7 @@ The phone listens on TCP 5277, which is what `aare-headunit` and the Desktop Hea
 ./linux-auto listen --port 5277
 ./linux-auto listen --port 5277 --backend wayland
 ./linux-auto listen --port 5277 --backend x11
+./linux-auto listen --port 5277 --audio auto --audio-codec auto
 ```
 
 `--backend auto` (the default) starts a dedicated headless Wayland session when `labwc` or `sway` is installed, otherwise Xvfb. `--backend wayland` requires a compositor. `--backend x11` keeps the original XFCE path. `--no-display` skips both and encodes a generated H.264 pattern.
@@ -150,6 +151,31 @@ Touch coordinates from the head unit are mapped onto the monitor. A short press 
 
 The physical keyboard remains on the laptop's own display.
 
+## Audio
+
+Desktop playback is captured from a dedicated virtual sink named **Linux Auto** (`linux_auto_sink`), never from the laptop microphone. Head-unit apps can be pointed at that sink so sound does not blast out of the laptop speakers.
+
+`--audio` (default `auto`):
+
+| Value | Behavior |
+| --- | --- |
+| `auto` | PipeWire if `pw-cli` / `pw-cat` / `wpctl` / the `pipewire-0` socket is present, else PulseAudio, else silence |
+| `pipewire` | Create the Linux Auto null sink (via `pactl load-module module-null-sink` on pipewire-pulse, or `pw-cli create-node adapter`) and record its **monitor** with `pw-cat --record --target linux_auto_sink.monitor` (then `pw-record`, then `parec --device=linux_auto_sink.monitor`) |
+| `pulse` | Same null sink through `pactl`, capture with `parec --device=linux_auto_sink.monitor` |
+| `none` | Do not talk to an audio server; send paced s16le silence at the negotiated rate and channels |
+
+The virtual sink is unloaded on exit. Capture sample rate and channel count follow the head unit's advertised `AudioConfiguration` (typically 48 kHz stereo for media, 16 kHz mono for guidance).
+
+`--audio-codec` (default `auto`):
+
+| Value | Behavior |
+| --- | --- |
+| `auto` | Prefer AAC-LC when the head unit advertises `MEDIA_CODEC_AUDIO_AAC_LC` and `ffmpeg` can encode AAC-LC; otherwise PCM |
+| `pcm` | Stream raw s16le PCM |
+| `aac` | Negotiate AAC-LC, send `MEDIA_CODEC_CONFIG` with AudioSpecificConfig, encode PCM to raw AAC-LC frames; fall back to PCM if the head unit only offers PCM or ffmpeg is missing |
+
+Audio Focus is requested on the control channel (`AUDIO_FOCUS_REQUEST` 0x0012, `AUDIO_FOCUS_NOTIFICATION` 0x0013). Media playback asks for `AUDIO_FOCUS_GAIN` and releases on stop. A `LOSS` / `LOSS_TRANSIENT` notification mutes the stream to silence until `GAIN` returns. The built-in `hu-sim` advertises PCM and AAC-LC configs and answers focus requests.
+
 ## Wired USB
 
 Wired Android Auto is the first transport. The car is the USB host. This machine must be a USB peripheral: `/sys/class/udc` must list a device controller, and the USB-C port must support peripheral mode. Many laptops are host-only.
@@ -240,7 +266,7 @@ pkg-config --static --libs linux-auto
 
 Opaque handles (`la_config_t *`, `la_session_t *`, `la_hu_t *`, `la_tls_t *`, `la_codec_t *`) are owned by the caller. Destroy them with the matching `la_*_destroy` / `la_tls_close`. Heap buffers returned in `la_buffer_t` are freed with `la_free_buffer`. Errors are integer codes; `la_last_error()` is thread-local and `la_error_string(code)` is a static string — do not parse it.
 
-A session is a feed-bytes / take-out state machine. Plug in TCP, USB AOA, RFCOMM, or your own transport, or bind a non-blocking fd with `la_session_set_fd` and call `la_session_step`. Custom frontends register `on_video_config`, `on_touch_event`, and `on_state_change`, and push encoded video with `la_session_push_h264_frame`.
+A session is a feed-bytes / take-out state machine. Plug in TCP, USB AOA, RFCOMM, or your own transport, or bind a non-blocking fd with `la_session_set_fd` and call `la_session_step`. Custom frontends register `on_video_config`, `on_audio_config`, `on_audio_focus`, `on_touch_event`, and `on_state_change`; push encoded video with `la_session_push_h264_frame`; push PCM with `la_session_push_audio` (encoded to the negotiated codec) or a ready access unit with `la_session_push_audio_frame`; and request focus with `la_session_request_audio_focus`. Config setters `la_config_set_audio_backend` and `la_config_set_audio_codec` match the CLI flags.
 
 C:
 
@@ -253,6 +279,8 @@ la_session_feed_bytes(s, incoming, incoming_len);
 la_buffer_t out = {0};
 la_session_take_out(s, &out);
 la_session_push_h264_frame(s, ts_us, nal, nal_len);
+la_session_push_audio_frame(s, ts_us, pcm, pcm_len);
+la_session_request_audio_focus(s, LA_AUDIO_FOCUS_GAIN);
 la_free_buffer(&out);
 la_session_destroy(s);
 la_config_destroy(cfg);
@@ -285,14 +313,14 @@ blood test --timeout 90
 make test-ffi
 ```
 
-Covered paths: AAP framing and fragmentation, protobuf discovery and touch reports, TLS handshake with the mock head unit, service discovery and channel open, touch-to-monitor mapping, Wayland DPI/scale mapping, backend selection (`auto`/`wayland`/`x11`), gesture classification, WPP frames, wired one-frame loopback, wireless bootstrap, TCP H.264 loopback, the XFCE capture plus touch path, the headless Wayland session plus H.264 plus touch path, runtime certificate import/status/clear (including mismatched keys, corrupted PEM, expired certs, `0600` key permissions, and an AAP mutual-TLS loopback with an imported identity), and the C ABI (`make lib` / `make test-ffi`) for C, C++, and Rust embedders.
+Covered paths: AAP framing and fragmentation, protobuf discovery and touch reports, TLS handshake with the mock head unit, service discovery and channel open (including PCM and AAC-LC audio configs, AudioSpecificConfig, and Audio Focus request/notification), touch-to-monitor mapping, Wayland DPI/scale mapping, backend selection (`auto`/`wayland`/`x11`), audio backend selection (`auto`/`pipewire`/`pulse`/`none`) and monitor-sink capture args that never pin the default mic, gesture classification, WPP frames, wired one-frame loopback, wireless bootstrap, TCP H.264 loopback, the XFCE capture plus touch path, the headless Wayland session plus H.264 plus touch path, runtime certificate import/status/clear (including mismatched keys, corrupted PEM, expired certs, `0600` key permissions, and an AAP mutual-TLS loopback with an imported identity), and the C ABI (`make lib` / `make test-ffi`, shared and static) for C, C++, and Rust embedders including `on_audio_config`, `la_session_push_audio_frame`, and `la_session_request_audio_focus`.
 
 ## Known limitations
 
 - Blood TLS cannot carry the AAP handshake. OpenSSL provides TLS 1.2. Treat that shim as experimental.
 - A real car may reject a self-signed phone certificate. Import a production identity with `linux-auto cert import` and pass `--cert-mode custom`.
 - This VM cannot exercise USB gadget mode, Bluetooth, or Wi-Fi. Those transports are implemented and the userspace proofs pass here.
-- Audio capture needs a running PulseAudio or PipeWire-Pulse server. Otherwise the phone sends silence.
+- Audio capture needs PipeWire (`pw-cat` / `pw-cli`) or PulseAudio / PipeWire-Pulse (`pactl` / `parec`). Otherwise, or with `--audio none`, the phone sends paced silence. AAC-LC encoding uses `ffmpeg`; without it the phone falls back to PCM.
 - The car display is a dedicated session (headless Wayland or a separate X display). It is not added as an output of the laptop's existing desktop, and windows cannot be dragged from the laptop onto the car screen.
 - Wayland capture needs a wlroots compositor. GNOME/KDE are not used as the car display; they stay on the laptop.
 - Sensor support answers night-mode and driving-status requests. It does not read a real GPS.

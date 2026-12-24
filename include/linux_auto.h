@@ -64,7 +64,7 @@ extern const char *la_version(void);
 /** Stable C ABI number. Compare against `LA_ABI_VERSION`. */
 extern uint32_t la_abi_version(void);
 
-#define LA_ABI_VERSION 1u
+#define LA_ABI_VERSION 2u
 
 /* -------------------------------------------------------------------------- */
 /* Errors                                                                     */
@@ -97,6 +97,27 @@ enum {
 #define LA_BACKEND_AUTO    0
 #define LA_BACKEND_WAYLAND 1
 #define LA_BACKEND_X11     2
+
+#define LA_AUDIO_AUTO     0
+#define LA_AUDIO_PIPEWIRE 1
+#define LA_AUDIO_PULSE    2
+#define LA_AUDIO_NONE     3
+
+#define LA_CODEC_AUTO   0
+#define LA_CODEC_PCM    1
+#define LA_CODEC_AAC_LC 2
+
+#define LA_AUDIO_STREAM_GUIDANCE 1
+#define LA_AUDIO_STREAM_MEDIA    3
+
+#define LA_AUDIO_FOCUS_RELEASE        0
+#define LA_AUDIO_FOCUS_GAIN           1
+#define LA_AUDIO_FOCUS_GAIN_TRANSIENT 2
+#define LA_AUDIO_FOCUS_GAIN_NAVI      4
+
+#define LA_AUDIO_FOCUS_STATE_GAIN            1
+#define LA_AUDIO_FOCUS_STATE_LOSS            3
+#define LA_AUDIO_FOCUS_STATE_LOSS_TRANSIENT  5
 
 /** Thread-local last `la_error_t` (0 if the previous call succeeded). */
 extern la_error_t la_last_error(void);
@@ -149,7 +170,10 @@ extern void la_free_buffer(la_buffer_t *buf);
 #define LA_MSG_PING_RESPONSE              12u
 #define LA_MSG_BYEBYE_REQUEST             15u
 #define LA_MSG_BYEBYE_RESPONSE            16u
+#define LA_MSG_AUDIO_FOCUS_REQUEST        18u
+#define LA_MSG_AUDIO_FOCUS_NOTIFICATION   19u
 #define LA_MSG_MEDIA_DATA                  0u
+#define LA_MSG_MEDIA_CODEC_CONFIG          1u
 #define LA_MSG_MEDIA_SETUP            0x8000u
 #define LA_MSG_INPUT_REPORT           0x8001u
 
@@ -190,6 +214,10 @@ extern la_error_t la_config_set_cert_mode(la_config_t *cfg, const char *mode);
 extern la_error_t la_config_set_allow_expired(la_config_t *cfg, bool on);
 /** `backend` is `LA_BACKEND_AUTO`, `LA_BACKEND_WAYLAND`, or `LA_BACKEND_X11`. */
 extern la_error_t la_config_set_backend(la_config_t *cfg, int32_t backend);
+/** `backend` is `LA_AUDIO_AUTO`, `LA_AUDIO_PIPEWIRE`, `LA_AUDIO_PULSE`, or `LA_AUDIO_NONE`. */
+extern la_error_t la_config_set_audio_backend(la_config_t *cfg, int32_t backend);
+/** `codec` is `LA_CODEC_AUTO`, `LA_CODEC_PCM`, or `LA_CODEC_AAC_LC`. */
+extern la_error_t la_config_set_audio_codec(la_config_t *cfg, int32_t codec);
 extern la_error_t la_config_set_device_name(la_config_t *cfg, const char *name);
 extern la_error_t la_config_set_label(la_config_t *cfg, const char *label);
 extern la_error_t la_config_set_host(la_config_t *cfg, const char *host);
@@ -200,11 +228,25 @@ extern la_error_t la_config_set_bt_channel(la_config_t *cfg, int32_t channel);
 /* Session callbacks                                                          */
 /* -------------------------------------------------------------------------- */
 
+typedef struct la_audio_config {
+    int32_t codec;
+    uint32_t sample_rate;
+    uint32_t bits;
+    uint32_t channels;
+    int32_t stream_type;
+} la_audio_config_t;
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(la_audio_config_t) == 20, "la_audio_config_t layout");
+#endif
+
 typedef void (*la_on_video_config_fn)(void *user, uint32_t width, uint32_t height,
                                       uint32_t dpi, uint32_t fps);
 typedef void (*la_on_touch_event_fn)(void *user, uint32_t action, uint32_t x, uint32_t y);
 typedef void (*la_on_key_event_fn)(void *user, uint32_t keycode, uint8_t down);
 typedef void (*la_on_state_change_fn)(void *user, int32_t old_state, int32_t new_state);
+typedef void (*la_on_audio_config_fn)(void *user, const la_audio_config_t *cfg);
+typedef void (*la_on_audio_focus_fn)(void *user, int32_t focus_state);
 
 typedef struct la_callbacks {
     void *user;
@@ -212,10 +254,12 @@ typedef struct la_callbacks {
     la_on_touch_event_fn on_touch_event;
     la_on_key_event_fn on_key_event;
     la_on_state_change_fn on_state_change;
+    la_on_audio_config_fn on_audio_config;
+    la_on_audio_focus_fn on_audio_focus;
 } la_callbacks_t;
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(la_callbacks_t) == 40, "la_callbacks_t is five 64-bit fields");
+_Static_assert(sizeof(la_callbacks_t) == 56, "la_callbacks_t is seven 64-bit fields");
 #endif
 
 typedef struct la_session_info {
@@ -272,6 +316,16 @@ extern la_error_t la_session_push_codec_config(la_session_t *s, const uint8_t *d
 
 extern la_error_t la_session_push_audio(la_session_t *s, uint64_t ts_us,
                                         const uint8_t *pcm, size_t len);
+
+/**
+ * Push one audio access unit matching the negotiated codec (PCM s16le or a
+ * raw AAC-LC frame). Unlike `la_session_push_audio`, this does not encode.
+ */
+extern la_error_t la_session_push_audio_frame(la_session_t *s, uint64_t ts_us,
+                                             const uint8_t *data, size_t len);
+
+/** `focus_type` is `LA_AUDIO_FOCUS_GAIN`, `GAIN_TRANSIENT`, `GAIN_NAVI`, or `RELEASE`. */
+extern la_error_t la_session_request_audio_focus(la_session_t *s, int32_t focus_type);
 
 extern int32_t la_session_state(const la_session_t *s);
 extern la_error_t la_session_info(const la_session_t *s, la_session_info_t *out);

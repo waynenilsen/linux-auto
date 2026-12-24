@@ -2,7 +2,7 @@ namespace linux_auto.ffi_tests
 
 test "ffi version and error strings" {
     provide { linux_auto.ffi.Heap } {
-        assert linux_auto.ffi.la_abi_version() == 1
+        assert linux_auto.ffi.la_abi_version() == 2
         let v = linux_auto.ffi.la_version()
         let text = v.to_str() ?? ""
         assert text.len() > 0
@@ -38,6 +38,12 @@ test "ffi config lifecycle" {
         assert linux_auto.ffi.la_config_set_dpi(cfg, 160) == 0
         assert linux_auto.ffi.la_config_set_backend(cfg, linux_auto.ffi.BACKEND_WAYLAND) == 0
         assert linux_auto.ffi.la_config_set_backend(cfg, 99) == linux_auto.ffi.ERR_INVALID_ARG
+        assert linux_auto.ffi.la_config_set_audio_backend(cfg, linux_auto.ffi.AUDIO_PIPEWIRE) == 0
+        assert linux_auto.ffi.la_config_set_audio_backend(cfg, linux_auto.ffi.AUDIO_NONE) == 0
+        assert linux_auto.ffi.la_config_set_audio_backend(cfg, 99) == linux_auto.ffi.ERR_INVALID_ARG
+        assert linux_auto.ffi.la_config_set_audio_codec(cfg, linux_auto.ffi.CODEC_PCM) == 0
+        assert linux_auto.ffi.la_config_set_audio_codec(cfg, linux_auto.ffi.CODEC_AAC_LC) == 0
+        assert linux_auto.ffi.la_config_set_audio_codec(cfg, 99) == linux_auto.ffi.ERR_INVALID_ARG
         assert linux_auto.ffi.la_config_set_cert_mode(cfg, .Some(c"custom")) == 0
         assert linux_auto.ffi.la_config_set_allow_expired(cfg, true) == 0
         linux_auto.ffi.la_config_destroy(cfg)

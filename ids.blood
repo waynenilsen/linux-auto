@@ -41,11 +41,28 @@ pub const SENSOR_REQUEST: u16 = 0x8001
 pub const SENSOR_RESPONSE: u16 = 0x8002
 pub const SENSOR_BATCH: u16 = 0x8003
 
-pub const CODEC_H264_BP: i32 = 3
 pub const CODEC_PCM: i32 = 1
-pub const AUDIO_STREAM_MEDIA: i32 = 3
+pub const CODEC_AAC_LC: i32 = 2
+pub const CODEC_H264_BP: i32 = 3
 pub const AUDIO_STREAM_GUIDANCE: i32 = 1
+pub const AUDIO_STREAM_SYSTEM: i32 = 2
+pub const AUDIO_STREAM_MEDIA: i32 = 3
 pub const VIDEO_FOCUS_PROJECTED: i32 = 1
+
+/// AudioFocusRequestType (control channel 0x0012).
+pub const AUDIO_FOCUS_RELEASE: i32 = 0
+pub const AUDIO_FOCUS_GAIN: i32 = 1
+pub const AUDIO_FOCUS_GAIN_TRANSIENT: i32 = 2
+pub const AUDIO_FOCUS_GAIN_TRANSIENT_MAY_DUCK: i32 = 3
+pub const AUDIO_FOCUS_GAIN_NAVI: i32 = 4
+
+/// AudioFocusStateType (control channel 0x0013).
+pub const AUDIO_FOCUS_STATE_INVALID: i32 = 0
+pub const AUDIO_FOCUS_STATE_GAIN: i32 = 1
+pub const AUDIO_FOCUS_STATE_GAIN_TRANSIENT: i32 = 2
+pub const AUDIO_FOCUS_STATE_LOSS: i32 = 3
+pub const AUDIO_FOCUS_STATE_LOSS_TRANSIENT_CAN_DUCK: i32 = 4
+pub const AUDIO_FOCUS_STATE_LOSS_TRANSIENT: i32 = 5
 
 pub const ACTION_DOWN: u32 = 0
 pub const ACTION_UP: u32 = 1
@@ -76,4 +93,12 @@ pub fn resolution_of(code: u32) -> (u32, u32) {
 
 pub fn fps_of(code: u32) -> u32 {
     if code == 1 { 60 } else { 30 }
+}
+
+pub fn audio_focus_is_loss(state: i32) -> bool {
+    state == AUDIO_FOCUS_STATE_LOSS || state == AUDIO_FOCUS_STATE_LOSS_TRANSIENT || state == AUDIO_FOCUS_STATE_LOSS_TRANSIENT_CAN_DUCK
+}
+
+pub fn audio_focus_reply_state(request: i32) -> i32 {
+    if request == AUDIO_FOCUS_RELEASE { AUDIO_FOCUS_STATE_LOSS } else { AUDIO_FOCUS_STATE_GAIN }
 }

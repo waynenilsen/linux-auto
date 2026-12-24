@@ -8,9 +8,9 @@ fn say(text: str) needs { std.sys.Stdio } {
 fn usage() needs { std.sys.Stdio } {
     say("linux-auto — Android Auto phone for Linux, written in Blood")
     say("usage:")
-    say("  linux-auto listen [--port 5277] [--backend auto|wayland|x11] [--no-display] [--cert-mode self-signed|custom]")
-    say("  linux-auto connect --host IP [--port 5277] [--backend auto|wayland|x11] [--no-display]")
-    say("  linux-auto usb [--mode auto|accessory|gadget] [--backend auto|wayland|x11] [--no-display]")
+    say("  linux-auto listen [--port 5277] [--backend auto|wayland|x11] [--audio auto|pipewire|pulse|none] [--audio-codec auto|pcm|aac] [--no-display] [--cert-mode self-signed|custom]")
+    say("  linux-auto connect --host IP [--port 5277] [--backend auto|wayland|x11] [--audio auto|pipewire|pulse|none] [--audio-codec auto|pcm|aac] [--no-display]")
+    say("  linux-auto usb [--mode auto|accessory|gadget] [--backend auto|wayland|x11] [--audio auto|pipewire|pulse|none] [--no-display]")
     say("  linux-auto usb-status")
     say("  linux-auto wireless --bt AA:BB:CC:DD:EE:FF [--channel 1]")
     say("  linux-auto wireless-proof")
@@ -22,6 +22,9 @@ fn usage() needs { std.sys.Stdio } {
     say("  linux-auto cert import --cert <cert.pem> --key <key.pem> [--ca <ca.pem>]")
     say("  linux-auto cert status")
     say("  linux-auto cert clear")
+    say("Audio flags (listen/usb/wireless/connect/loopback):")
+    say("  --audio auto|pipewire|pulse|none   capture from a dedicated Linux Auto sink monitor (default auto)")
+    say("  --audio-codec auto|pcm|aac         prefer AAC-LC when the head unit advertises it (default auto)")
     say("TLS identity flags (listen/usb/wireless/connect/loopback):")
     say("  --cert-mode self-signed|custom   default self-signed; custom uses imported certs")
     say("  --cert PATH --key PATH [--ca PATH]   one-off identity (implies custom)")
@@ -71,6 +74,8 @@ pub fn options_from(args: Vec<str>) -> linux_auto.daemon.Options {
         opt.cert_mode = "custom"
     }
     opt.allow_expired = has_flag(args, "--allow-expired-cert")
+    opt.audio = linux_auto.audio.parse(arg_value(args, "--audio"))
+    opt.audio_codec = linux_auto.audio.parse_codec(arg_value(args, "--audio-codec"))
     opt
 }
 
