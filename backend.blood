@@ -1,0 +1,68 @@
+namespace linux_auto.backend
+
+/// Selected at the CLI. `Auto` prefers a dedicated Wayland session when a
+/// wlroots compositor is installed, otherwise the existing Xvfb/XFCE path.
+@derive(Copy, Eq, Show)
+pub enum Choice {
+    Auto
+    Wayland
+    X11
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Wayland
+    X11
+}
+
+pub fn parse(text: str) -> Choice {
+    if text == "wayland" || text == "wl" || text == "Wayland" { return .Wayland }
+    if text == "x11" || text == "X11" || text == "x" { return .X11 }
+    .Auto
+}
+
+pub fn Choice.name(c: Choice) -> str {
+    match c {
+        .Auto => "auto",
+        .Wayland => "wayland",
+        .X11 => "x11",
+    }
+}
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Wayland => "wayland",
+        .X11 => "x11",
+    }
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+/// labwc is the preferred headless compositor; sway is the fallback.
+pub fn compositor_bin() -> str needs { std.sys.Fs } {
+    if exists("/usr/bin/labwc") { return "/usr/bin/labwc" }
+    if exists("/usr/local/bin/labwc") { return "/usr/local/bin/labwc" }
+    if exists("/usr/bin/sway") { return "/usr/bin/sway" }
+    if exists("/usr/local/bin/sway") { return "/usr/local/bin/sway" }
+    ""
+}
+
+pub fn compositor_kind(path: str) -> str {
+    if path.contains("labwc") { return "labwc" }
+    if path.contains("sway") { return "sway" }
+    ""
+}
+
+pub fn available() -> bool needs { std.sys.Fs } {
+    !compositor_bin().is_empty()
+}
+
+pub fn resolve(choice: Choice) -> Kind needs { std.sys.Fs } {
+    match choice {
+        .X11 => .X11,
+        .Wayland => .Wayland,
+        .Auto => if available() { .Wayland } else { .X11 },
+    }
+}

@@ -14,6 +14,16 @@ pub struct Encoder {
     pub fps: u32
 }
 
+fn self_exe() -> str needs { linux_auto.native.Io } {
+    let path = std.bytes.of_str("/proc/self/exe")
+    let buf = std.bytes.Bytes.zeroed(4096)
+    let n = linux_auto.native.Io.linux_readlink(path.view_of(), mut buf.slice_mut(0, 4096))
+    if n <= 0 { return "/proc/self/exe" }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(buf.view_of()[0..n.to_u64()])
+    out.to_str() ?? "/proc/self/exe"
+}
+
 pub fn start(display: str, width: u32, height: u32, fps: u32, env: Vec<str>) -> Encoder needs { std.sys.Env, std.sys.Fs, linux_auto.native.Io } fails { Error } {
     let size = "${width}x${height}"
     let rate = "$fps"
@@ -27,6 +37,42 @@ pub fn start(display: str, width: u32, height: u32, fps: u32, env: Vec<str>) -> 
         "-g", rate, "-bf", "0",
         "-x264-params", "repeat-headers=1:keyint=$rate:min-keyint=$rate:scenecut=0",
         "-f", "h264", "pipe:1",
+    ], env, true) ?? {
+        fail Error { code: 1 }
+    }
+    Encoder { slot, buf: std.bytes.Bytes.new(), width, height, fps }
+}
+
+/// Capture a wlroots output with wf-recorder, or native screencopy piped into ffmpeg.
+pub fn start_wayland(display: str, output: str, width: u32, height: u32, fps: u32, env: Vec<str>) -> Encoder needs { std.sys.Env, std.sys.Fs, linux_auto.native.Io } fails { Error } {
+    let rate = "$fps"
+    let size = "${width}x${height}"
+    let have_wf = (std.sys.Fs.exists("/usr/bin/wf-recorder") ?? false) || (std.sys.Fs.exists("/usr/local/bin/wf-recorder") ?? false)
+    if have_wf {
+        let wf = try {
+            linux_auto.child.spawn("wf-recorder", [
+                "-o", output.clone(),
+                "-c", "libx264",
+                "-x", "yuv420p",
+                "-m", "h264",
+                "-r", rate.clone(),
+                "-D",
+                "-p", "preset=ultrafast",
+                "-p", "tune=zerolatency",
+                "-p", "x264-params=repeat-headers=1:keyint=$rate:min-keyint=$rate:scenecut=0",
+                "-f", "pipe:1",
+            ], env, true)?
+        } catch {
+            linux_auto.child.Error { code: _ } => -1,
+        }
+        if wf >= 0 {
+            return Encoder { slot: wf, buf: std.bytes.Bytes.new(), width, height, fps }
+        }
+    }
+    let exe = self_exe()
+    let script = "exec \"$1\" wl-grab \"$2\" \"$3\" \"$4\" \"$5\" | ffmpeg -hide_banner -loglevel error -f rawvideo -pix_fmt bgr0 -video_size $size -framerate $rate -i - -an -c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -pix_fmt yuv420p -g $rate -bf 0 -x264-params repeat-headers=1:keyint=$rate:min-keyint=$rate:scenecut=0 -f h264 pipe:1"
+    let slot = linux_auto.child.spawn("sh", [
+        "-c", script, "linux-auto-wl-grab", exe, display.clone(), "$width", "$height", rate,
     ], env, true) ?? {
         fail Error { code: 1 }
     }

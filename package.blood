@@ -22,10 +22,25 @@ Package {
             "x11_pointer_x",
             "x11_pointer_y",
             "x11_button_down",
+            "wayland_open",
+            "wayland_close",
+            "wayland_motion",
+            "wayland_button",
+            "wayland_key",
+            "wayland_wheel",
+            "wayland_touch",
+            "wayland_pointer_x",
+            "wayland_pointer_y",
+            "wayland_button_down",
+            "wayland_grab_run",
+            "car_ui_run",
+            "car_ui_spawn",
+            "car_ui_stop",
             "linux_set_nonblocking",
             "linux_read",
             "linux_write",
             "linux_close",
+            "linux_readlink",
             "rfcomm_connect",
             "proc_spawn",
             "proc_read",
@@ -42,9 +57,22 @@ Package {
             "aoa_accessory_present",
         ]
         linux: Link {
-            c_sources: ["native/aap_tls.c", "native/x11_input.c", "native/linux_io.c", "native/usb_aoa.c", "native/proc.c"]
-            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
-            libs: ["ssl", "crypto", "X11", "Xtst", "bluetooth"]
+            c_sources: [
+                "native/aap_tls.c",
+                "native/x11_input.c",
+                "native/wayland_input.c",
+                "native/wayland_grab.c",
+                "native/car_ui.c",
+                "native/linux_io.c",
+                "native/usb_aoa.c",
+                "native/proc.c",
+                "native/protocols/wlr-virtual-pointer-unstable-v1-protocol.c",
+                "native/protocols/wlr-screencopy-unstable-v1-protocol.c",
+                "native/protocols/virtual-keyboard-unstable-v1-protocol.c",
+                "native/protocols/xdg-shell-protocol.c",
+            ]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-D_GNU_SOURCE"]
+            libs: ["ssl", "crypto", "X11", "Xtst", "bluetooth", "wayland-client", "xkbcommon"]
         }
     }
 }

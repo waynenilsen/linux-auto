@@ -19,6 +19,7 @@ pub shareable extern service Io {
     fn linux_read(fd: i32, mut buf: [u8]) -> i32 = "linux_read"
     fn linux_write(fd: i32, buf: [u8]) -> i32 = "linux_write"
     fn linux_close(fd: i32) -> i32 = "linux_close"
+    fn linux_readlink(path: [u8], mut buf: [u8]) -> i32 = "linux_readlink"
     fn rfcomm_connect(addr: [u8], channel: i32) -> i32 = "rfcomm_connect"
     fn proc_spawn(argv: [u8], env: [u8], capture: i32) -> i32 = "proc_spawn"
     fn proc_read(slot: i32, mut buf: [u8]) -> i32 = "proc_read"
@@ -26,6 +27,23 @@ pub shareable extern service Io {
     fn proc_alive(slot: i32) -> i32 = "proc_alive"
     fn linux_socketpair() -> i32 = "linux_socketpair"
     fn linux_socketpair_end(which: i32) -> i32 = "linux_socketpair_end"
+}
+
+pub shareable extern service Wayland {
+    fn wayland_open(name: [u8], extent_w: i32, extent_h: i32) -> i32 = "wayland_open"
+    fn wayland_close() = "wayland_close"
+    fn wayland_motion(x: i32, y: i32) -> i32 = "wayland_motion"
+    fn wayland_button(button: i32, down: i32) -> i32 = "wayland_button"
+    fn wayland_key(evdev: i32, down: i32) -> i32 = "wayland_key"
+    fn wayland_wheel(direction: i32) -> i32 = "wayland_wheel"
+    fn wayland_touch(id: i32, x: i32, y: i32, state: i32) -> i32 = "wayland_touch"
+    fn wayland_pointer_x() -> i32 = "wayland_pointer_x"
+    fn wayland_pointer_y() -> i32 = "wayland_pointer_y"
+    fn wayland_button_down() -> i32 = "wayland_button_down"
+    fn wayland_grab_run(name: [u8], width: i32, height: i32, fps: i32) -> i32 = "wayland_grab_run"
+    fn car_ui_run(name: [u8], width: i32, height: i32) -> i32 = "car_ui_run"
+    fn car_ui_spawn(name: [u8], width: i32, height: i32) -> i32 = "car_ui_spawn"
+    fn car_ui_stop() = "car_ui_stop"
 }
 
 pub shareable extern service Usb {
