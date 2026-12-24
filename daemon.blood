@@ -13,7 +13,10 @@ pub struct Options {
     pub dpi: u32
     pub cert: str
     pub key: str
+    pub ca: str
     pub cert_dir: str
+    pub cert_mode: str
+    pub allow_expired: bool
     pub seconds: u32
 }
 
@@ -26,7 +29,10 @@ pub fn Options.defaults() -> Options {
         dpi: 160,
         cert: "",
         key: "",
+        ca: "",
         cert_dir: "/tmp/linux-auto-certs",
+        cert_mode: "self-signed",
+        allow_expired: false,
         seconds: 0,
     }
 }
@@ -39,15 +45,42 @@ fn now_us() -> u64 needs { std.sys.Clock } {
     std.sys.Clock.now() / 1000
 }
 
-fn load_identity(opt: Options) -> linux_auto.certs.Identity needs { std.sys.Fs, std.sys.Process } fails { Error } {
-    if !opt.cert.is_empty() && !opt.key.is_empty() {
-        return linux_auto.certs.load(opt.cert, opt.key) ?? { fail Error { code: 1 } }
+fn check_identity(move id: linux_auto.certs.Identity, allow_expired: bool) -> linux_auto.certs.Identity needs { linux_auto.tls.Native, std.sys.Stdio } fails { Error } {
+    let report = linux_auto.certs.inspect(id.cert_pem.view_of(), id.key_pem.view_of(), id.ca_pem.view_of()) ?? { fail Error { code: 1 } }
+    linux_auto.certs.accept(report, allow_expired) ?? { fail Error { code: 1 } }
+    if !report.expired && report.days_remaining <= linux_auto.certs.WARN_DAYS {
+        say("warning: phone certificate expires in ${report.days_remaining} days (see linux-auto cert status)")
+    }
+    id
+}
+
+fn load_identity(opt: Options) -> linux_auto.certs.Identity needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, linux_auto.tls.Native } fails { Error } {
+    let override_paths = !opt.cert.is_empty() && !opt.key.is_empty()
+    if override_paths {
+        let id = linux_auto.certs.load_ca(opt.cert, opt.key, opt.ca) ?? { fail Error { code: 1 } }
+        return check_identity(move id, opt.allow_expired)?
+    }
+    if opt.cert_mode == "custom" {
+        let id = linux_auto.certs.load_store(linux_auto.certs.store_dir()) ?? { fail Error { code: 1 } }
+        return check_identity(move id, opt.allow_expired)?
     }
     linux_auto.certs.ensure(
         std.path.join(opt.cert_dir, "phone-cert.pem"),
         std.path.join(opt.cert_dir, "phone-key.pem"),
         opt.cert_dir,
     ) ?? { fail Error { code: 1 } }
+}
+
+fn open_phone(id: linux_auto.certs.Identity) -> linux_auto.session.Phone needs { linux_auto.tls.Native } fails { Error } {
+    if id.ca_pem.len() == 0 {
+        return linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of()) ?? { fail Error { code: 11 } }
+    }
+    linux_auto.session.Phone.open_ca(id.cert_pem.view_of(), id.key_pem.view_of(), id.ca_pem.view_of()) ?? { fail Error { code: 11 } }
+}
+
+fn explain_session(phone: linux_auto.session.Phone) needs { std.sys.Stdio } {
+    if phone.last_error == 0 && phone.tls_alert == 0 && phone.auth_status == 0 { return }
+    say(linux_auto.session.failure_hint(phone))
 }
 
 fn say(text: str) needs { std.sys.Stdio } {
@@ -209,7 +242,10 @@ fn pump_link(mut phone: linux_auto.session.Phone, mut link: linux_auto.link.Link
         if link.inbox.len() > 0 {
             let chunk = link.inbox.view_of().to_vec()
             link.inbox.clear()
-            linux_auto.session.Phone.on_bytes(mut phone, chunk.view_of()) ?? { fail Error { code: 9 } }
+            linux_auto.session.Phone.on_bytes(mut phone, chunk.view_of()) ?? {
+                explain_session(phone)
+                fail Error { code: 9 }
+            }
         }
         Media.ensure(mut media, phone, opt.display, opt.backend)?
         Media.apply_input(mut media, phone)
@@ -237,7 +273,10 @@ fn pump_usb(mut phone: linux_auto.session.Phone, mut pipe: linux_auto.usb.Pipe, 
         if pipe.inbox.len() > 0 {
             let chunk = pipe.inbox.view_of().to_vec()
             pipe.inbox.clear()
-            linux_auto.session.Phone.on_bytes(mut phone, chunk.view_of()) ?? { fail Error { code: 9 } }
+            linux_auto.session.Phone.on_bytes(mut phone, chunk.view_of()) ?? {
+                explain_session(phone)
+                fail Error { code: 9 }
+            }
         }
         Media.ensure(mut media, phone, opt.display, opt.backend)?
         Media.apply_input(mut media, phone)
@@ -264,7 +303,7 @@ pub fn serve_tcp(port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto
             continue
         }
         say("head unit connected")
-        let phone = linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of()) ?? { fail Error { code: 11 } }
+        let phone = open_phone(id)?
         let link = linux_auto.link.Link.tcp(raw)
         let media = Media.idle()
         let media = pump_link(mut phone, mut link, move media, opt)?
@@ -280,7 +319,7 @@ pub fn serve_tcp(port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto
 pub fn connect_tcp(host: str, port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
     let id = load_identity(opt)?
     let raw = linux_auto.link.connect(host, port) ?? { fail Error { code: 10 } }
-    let phone = linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of()) ?? { fail Error { code: 11 } }
+    let phone = open_phone(id)?
     let link = linux_auto.link.Link.tcp(raw)
     let media = Media.idle()
     let media = pump_link(mut phone, mut link, move media, opt)?
@@ -294,7 +333,7 @@ pub fn serve_usb(mode: i32, opt: Options) -> () needs { std.sys.Host, linux_auto
     say("udc=${st.udc} accessory=${st.accessory}")
     linux_auto.usb.open(mode) ?? { fail Error { code: 12 } }
     let id = load_identity(opt)?
-    let phone = linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of()) ?? { fail Error { code: 11 } }
+    let phone = open_phone(id)?
     let pipe = linux_auto.usb.Pipe.open_ready()
     let media = Media.idle()
     let media = pump_usb(mut phone, mut pipe, move media, opt)?
@@ -306,7 +345,7 @@ pub fn serve_usb(mode: i32, opt: Options) -> () needs { std.sys.Host, linux_auto
 pub fn serve_wireless(addr: str, channel: i32, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
     let raw = linux_auto.wireless.connect_car(addr, channel, true) ?? { fail Error { code: 13 } }
     let id = load_identity(opt)?
-    let phone = linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of()) ?? { fail Error { code: 11 } }
+    let phone = open_phone(id)?
     let link = linux_auto.link.Link.tcp(raw)
     let media = Media.idle()
     let media = pump_link(mut phone, mut link, move media, opt)?
@@ -323,7 +362,10 @@ fn pump_pair(mut phone: linux_auto.session.Phone, mut hu: linux_auto.headunit.He
         if phone_link.inbox.len() > 0 {
             let chunk = phone_link.inbox.view_of().to_vec()
             phone_link.inbox.clear()
-            linux_auto.session.Phone.on_bytes(mut phone, chunk.view_of()) ?? { fail Error { code: 9 } }
+            linux_auto.session.Phone.on_bytes(mut phone, chunk.view_of()) ?? {
+                explain_session(phone)
+                fail Error { code: 9 }
+            }
         }
         if hu_link.inbox.len() > 0 {
             let chunk = hu_link.inbox.view_of().to_vec()
@@ -356,7 +398,10 @@ fn pump_touch(mut phone: linux_auto.session.Phone, mut hu: linux_auto.headunit.H
         if phone_link.inbox.len() > 0 {
             let chunk = phone_link.inbox.view_of().to_vec()
             phone_link.inbox.clear()
-            linux_auto.session.Phone.on_bytes(mut phone, chunk.view_of()) ?? { fail Error { code: 9 } }
+            linux_auto.session.Phone.on_bytes(mut phone, chunk.view_of()) ?? {
+                explain_session(phone)
+                fail Error { code: 9 }
+            }
         }
         Media.apply_input(mut media, phone)
         let pout = linux_auto.session.Phone.take_out(mut phone)
@@ -388,7 +433,7 @@ pub fn loopback(opt: Options, shot_dir: str) -> () needs { std.sys.Host, linux_a
     let phone_id = load_identity(opt)?
     let hu_id = linux_auto.certs.generate(std.path.join(opt.cert_dir, "hu"), "hu-sim") ?? { fail Error { code: 1 } }
     let pair = connect_local(0)?
-    let phone = linux_auto.session.Phone.open(phone_id.cert_pem.view_of(), phone_id.key_pem.view_of()) ?? { fail Error { code: 11 } }
+    let phone = open_phone(phone_id)?
     let hu = linux_auto.headunit.HeadUnit.open(hu_id.cert_pem.view_of(), hu_id.key_pem.view_of(), opt.width, opt.height, opt.dpi) ?? { fail Error { code: 11 } }
     linux_auto.headunit.HeadUnit.begin(mut hu) ?? { fail Error { code: 9 } }
     let phone_link = linux_auto.link.Link.tcp(pair.0)

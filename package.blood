@@ -6,11 +6,14 @@ Package {
     ffi: Ffi {
         symbols: [
             "aap_tls_new",
+            "aap_tls_new_ex",
             "aap_tls_free",
             "aap_tls_handshake",
             "aap_tls_done",
             "aap_tls_encrypt",
             "aap_tls_decrypt",
+            "aap_tls_last_alert",
+            "aap_cert_inspect",
             "x11_open",
             "x11_close",
             "x11_motion",

@@ -75,7 +75,35 @@ ADB forwarding, when the head unit talks to a device that already has the port:
 adb forward tcp:5277 tcp:5277
 ```
 
-Self-signed certificates are generated under `/tmp/linux-auto-certs` on first run. Real cars usually require the Google Automotive Link phone certificate. Pass that identity with `--cert` and `--key`. A self-signed certificate is enough for the built-in simulator and for many desktop head units. See AARE's certificate notes for cars that reject anything else.
+## Certificates
+
+Desktop head units, DHU, and the built-in simulator work with the default **self-signed** identity, generated under `/tmp/linux-auto-certs` on first run. Production car head units typically require a user-supplied client certificate and private key (the Google Automotive Link phone certificate) for mutual TLS.
+
+Certificate management is **opt-in**. Session commands (`listen`, `usb`, `wireless`, `connect`, `loopback`) keep using the self-signed identity unless you pass `--cert-mode custom` or explicit `--cert` / `--key` paths.
+
+Install a production identity into the per-user store (`$XDG_CONFIG_HOME/linux-auto/certs`, or `~/.config/linux-auto/certs`):
+
+```sh
+linux-auto cert import --cert phone-cert.pem --key phone-key.pem [--ca ca-bundle.pem]
+linux-auto cert status
+linux-auto cert clear
+```
+
+`import` parses the PEM files, checks that the private key matches the certificate, reads subject / issuer / notBefore / notAfter, and refuses an expired certificate unless you pass `--allow-expired-cert` (some head units do not enforce expiry). It writes the files atomically and sets the private key to mode `0600`. `status` prints the active mode, paths, subject, issuer, dates, days remaining, and key-match, and warns when the certificate expires within 14 days. `clear` removes the imported files and falls back to self-signed mode.
+
+Present the imported identity to a car:
+
+```sh
+linux-auto listen --cert-mode custom
+```
+
+Or pass a one-off identity without installing it:
+
+```sh
+linux-auto listen --cert phone-cert.pem --key phone-key.pem [--ca ca-bundle.pem]
+```
+
+`--allow-expired-cert` is also accepted on session commands. If a head unit refuses the phone certificate (`bad_certificate`, `unknown_ca`, or AAP `AUTH_COMPLETE` status `-3`) or the system clock disagrees with the certificate (`certificate_expired` / `not_yet_valid`), the session prints a hint pointing at `linux-auto cert status` and `linux-auto cert import`.
 
 ## Wayland car display
 
@@ -168,12 +196,12 @@ The loopback starts the phone and the built-in head-unit simulator on a local TC
 blood test --timeout 90
 ```
 
-Covered paths: AAP framing and fragmentation, protobuf discovery and touch reports, TLS handshake with the mock head unit, service discovery and channel open, touch-to-monitor mapping, Wayland DPI/scale mapping, backend selection (`auto`/`wayland`/`x11`), gesture classification, WPP frames, wired one-frame loopback, wireless bootstrap, TCP H.264 loopback, the XFCE capture plus touch path, and the headless Wayland session plus H.264 plus touch path.
+Covered paths: AAP framing and fragmentation, protobuf discovery and touch reports, TLS handshake with the mock head unit, service discovery and channel open, touch-to-monitor mapping, Wayland DPI/scale mapping, backend selection (`auto`/`wayland`/`x11`), gesture classification, WPP frames, wired one-frame loopback, wireless bootstrap, TCP H.264 loopback, the XFCE capture plus touch path, the headless Wayland session plus H.264 plus touch path, and runtime certificate import/status/clear (including mismatched keys, corrupted PEM, expired certs, `0600` key permissions, and an AAP mutual-TLS loopback with an imported identity).
 
 ## Known limitations
 
 - Blood TLS cannot carry the AAP handshake. OpenSSL provides TLS 1.2. Treat that shim as experimental.
-- A real car may reject a self-signed phone certificate.
+- A real car may reject a self-signed phone certificate. Import a production identity with `linux-auto cert import` and pass `--cert-mode custom`.
 - This VM cannot exercise USB gadget mode, Bluetooth, or Wi-Fi. Those transports are implemented and the userspace proofs pass here.
 - Audio capture needs a running PulseAudio or PipeWire-Pulse server. Otherwise the phone sends silence.
 - The car display is a dedicated session (headless Wayland or a separate X display). It is not added as an output of the laptop's existing desktop, and windows cannot be dragged from the laptop onto the car screen.
