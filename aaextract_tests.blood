@@ -1,0 +1,356 @@
+namespace linux_auto.aaextract_tests
+
+/// Decode a lowercase/uppercase hex string into bytes.
+fn hex(s: str) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(s.len() / 2)
+    let i: u64 = 0
+    while i < s.len() {
+        out.push((hex_digit(s.byte(i)) << 4) | hex_digit(s.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+fn hex_digit(c: u8) -> u8 {
+    if c >= 48 && c <= 57 {
+        c - 48
+    } else if c >= 97 && c <= 102 {
+        c - 87
+    } else {
+        c - 55
+    }
+}
+
+/// Parse a "0x..." hex string into a u32-sized limb value.
+fn hex_u32(s: str) -> u64 {
+    let out: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 120 || c == 88 {
+            out = 0
+        } else {
+            out = (out << 4) | hex_digit(c).to_u64()
+        }
+        i += 1
+    }
+    out
+}
+
+/// Space-separated little-endian u32 hex limbs -> limb vector.
+fn limbs(s: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for part in s.split(" ") {
+        if !part.is_empty() { out.push(hex_u32(part)) }
+    }
+    out
+}
+
+fn any_line_starts(lines: Vec<str>, prefix: str) -> bool {
+    for l in lines {
+        if std.text.starts_with(l, prefix) { return true }
+    }
+    false
+}
+
+fn any_line_contains(lines: Vec<str>, needle: str) -> bool {
+    for l in lines {
+        if std.text.contains(l, needle) { return true }
+    }
+    false
+}
+
+// ---- fixture constants (from fixture_bundle.json + fixture PEM files) -------
+
+const SALT_HEX: str = "0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186abd0f51a3f6489aed3f81d42678cb1d6fb20456a8fb4d9fe23486d92b7dc01264b7095badf04294e7398bde2072c51769bc0e50a2f54799ec3e80d32577ca1c6eb10355a7fa4c9ee13385d82a7ccf1163b6085aacff4193e6388add2f71c41668bb0d5fa1f44698eb3d8fd22476c91b6db00254a6f94b9de03284d7297bce1062b50759abfe4092e53789dc2e70c31567ba0c5ea0f34597ea3c8ed12375c81a6cbf0153a5f84a9cef3183d6287acd1f61b40658aafd4f91e43688db2d7fc21466b90b5daff24496e93b8dd02274c7196bbe0052a4f7499bee3082d52779cc1e6"
+const CT_HEX: str = "2c92258d84a8ae633069f8f1721619164718c2d69f2a6a4748f9052e091c70630126762eb2738a891332a37259f6e2cc5f401367207046f029221b2ac9d9a4683eebf6cd3b0702956391b1ceffc4972f2a6cfc42d0c61d03c66cd53bdeda67fb9561bb8c97448987e7a73459f833a1fe9d1d3ccf0cd6dabe03449dfebfb562005b38acecb4d65edc77bfd3a59da52a65351941d096225fb7c9dd365e635374428fc4de63b73ad23119d6f3bdbbd857279c0374cc5efb413bea5412b2396310294c5a9de50350eb910de9f867b047f499e36f68eb115caa71f0bf3bb1ff47f5802784e0e04ef5f5fb2ba4c10df34b2020585138a78cb11727f34f85d134d9f87a75676afb02391ae34433e26454b243ba8502aada3bcb2ee8dd4e580ce6305375dd8c01b653e92af129076e99b7e4bee61c709e7ac4b5901844990fcce777f1ab3aec37f8b394c986ae8d8983ce1f4fc5fe683c6ba82301ef3f08e7c2e50394d43f9b2566c089ffca8dbde0654c55d071de9bbb4ac73c6e4a38262ef35c4f4b747785e7baff6a93a344e252e30cf75b709aa0122196c10be1ebf9bf470a486362a7d4d23068dc3ca6aaf17a53f6d085c68a0292034c772ee2043527c6ea0bf90ec515611011d50795ca1784f33eb3d2cde8afbfa4376a3e4b17fe37477db71ba4786a941ac76b56c299a5d3ebf8b1a1791cf1dce20c938c831bfa04a65c23dfd2c9622b8121e17dd3c87f33a5ee2a56ef8abb8bbffa4ce4cfd3c48278ebd7ac8158229ee586f9f488c56fa5813d3078ee5754066e2a5e26d0307497d224c91466369c2b79a6dbe4dfe6ae486570e87395eebd2b018e7f0ea0663f625cc347d6a39b5de9d6b56e37b7cc602da8e5c33a94e4e94c59a94c6c46cc4fe78df1279c482300dcc5fca2bbe7225b1228045e97c62602c126675a854f20d794e735ba4a91019cb664795ade9504de6d85c3768eacc067086f464a2e17df4df53a2973887304263fc01436065e4b61d5b682f4b1117f3b804782efd1efd1c2530dc8aba49df6e127c37f5ac9f543cd80391a516cf6985882fe953945d4402e03b3242361672959b3972c7b539a73dd047573e40ac00b9e4b89e096bc7d1854498842dde62ba6e585d4c023314e4b02f414bbd769b48a0f106d6c92c3e853e47d825b4ff47a0f131583b348e72f9baa5f5e26538be0b7216523665bb2f23526df977ec1af55d494d59b1541d2cfe563faa1c7022b27c8b667c18a608e91976f8cb6de60a77324a2afa622b24826ca919af5ab1aef9ab3f0a8b79531a69d4850354d2d803d5c97a43b2f7ea7bf80fd31b59744efd82f5a026f39046c85bd3b7d97510a175467c58f1aec6ded946cbd223620c05380c10a8183317e41db7a5309fc50bc6e64f2d56d67a425a00e9c0a95459d959d85c28f3e386c4ed7e6606875f3df08e8c6e935545413769b987647aa118cedaa854a38f2c2c00fd602ef428328f404b415abb01016dde7b67c32406ba2776de05e876439a08fc18b208cf039adb2eb779bf758e4f4b44b51698732b80fd0f882c78dd8071985d00116ec094d89511214f085845f23dded01548940f95ef8ebec8033e5dff9b484256e9b5cc10d9999fe68f0049cc92c01bfe0f741306ca5aeee2e6ff3cafac5652049faf4447d9861aab7e0b6a699ffdcdfe453570f5fed24a7d23ec9b22f35b08d6a8ba550ed9c07728298608734f933037a85bf64cdfa873b7477dcc286cd4108ee96f65c258c0df08ea2a343d60fb9217b11da1fd2f8f6727f6243f6ea3c58ba1b507b1032a9d2108a061e857e79ef373a106156197748295dc29b3b64591552228871a1a9faded98f32cecfa3279e0dde3e223710b67bb7e853621c77bb208f10a4a99459d0ca980e6f3698aeda36abafcd7b36b1106d81787c742bd260aa7c05bee94a8808a6af14c0594c1cefff0cae7c0230dc2150d9d22861ff3ec69d29d8f0445bf561e403b63e7dd208eeb786b5296d591c9bde4434862925ab599bb811486b541eb98758bfab70ac006f2716b2062ed6171a4ffbfc1dc532ced3b5f58453ec3a97ecbb148f7512839d2da835df508fb8609d3d5797a533d6e3c5edcf1cb527c3b735857f4eacbd0c020f8062cd678e7a0fa144ddc4c775d5ab822cf287bf3e5afa2842d704281ad0764afbe1fe16ea8efb731b55c6170d635dd846a0ab469b48b95f66226a6630829a06c15ef5c51d4d37caebc0849dce7333b70e637cb4dd822448a7738b7c2e397ee7b7baecebce8d789bd083c5e8f26644f3f6a547d0dc4fd8dfd9f41fa6034d8205a736b10330c53a855a302b75ec91da4bdbfbf642122a97851c9bff7bc4e3e9b2f9e5ba60460cdf2512791658e824dfdc3184e54ae43759912b4241e14af5b5451c5dba91039896dffe0098f4aa470ac449b56832f277b8dad87a3915"
+const KDF_CAR_PEM: str = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUX7fixturecarservicecertAAAAAA=\n-----END CERTIFICATE-----\n"
+const KDF_KEY_HEX: str = "b172415046d46637318efa373800ad2e63bc3c638273b124f1540665717d19c5"
+const KDF_IV_HEX: str = "fd3e97218bca89f718e308ab2b1e692f"
+const CBC256_KA_HEX: str = "e06800f57a2c335693dab40a037696f9e6b291582e735bfdfe27ec0cc36eb05c0bc18a9fb511500ef6f53694761810d9490f980a703aa1b0a94d6b62d123f5db8c8bc789c2b2a673252c7d3cade3952980032266c8989bc78a29ff2f8fa734679442435da0709ee5c4a60540bb1a8c73"
+const CARSERVICE_PEM: str = "-----BEGIN CERTIFICATE-----\nMIIDXzCCAkegAwIBAgIUBTdR1IFaEjGHZHr/3aY2ykbVrm8wDQYJKoZIhvcNAQEL\nBQAwPzELMAkGA1UEBhMCVVMxEzARBgNVBAoMCkNhclNlcnZpY2UxGzAZBgNVBAMM\nEmNhcnNlcnZpY2UtZml4dHVyZTAeFw0yNjEyMjQwNDQ3MzNaFw00MDA5MDEwNDQ3\nMzNaMD8xCzAJBgNVBAYTAlVTMRMwEQYDVQQKDApDYXJTZXJ2aWNlMRswGQYDVQQD\nDBJjYXJzZXJ2aWNlLWZpeHR1cmUwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEK\nAoIBAQC165MSrd79tJ6sCXFdZU6kckLQdm1/EqrXa1v1Zi8KjJDsS0Z83SAv3aZp\n8B55UP6fV/ovArVtRfPFL4QpGymkffmORq6LQGlgp9uzV9msQ0PT6DeQ4GXX0cxd\nWG9DLPciOEPbOGEIipQ5e7BMuCm+hxdikDyWdSJDGQFmLUPz+MnOjjAPxIRNKZN+\n2UuSabMMteAFfirQpdoGvpvbiLpUhV1/i1DRvGw+5s0VNbFXrOg7+t5zQATbuA7I\nex/2gVZg2nE7Y01B4bUiP2nv6hj5cW7cFBzXiNonx1MEoU90nKnF7AgwooifsDH2\nN9ksCE+uGkwMhMZvHUI77rZpP3IpAgMBAAGjUzBRMB0GA1UdDgQWBBQPNRLDe8js\nOjHeuCB6/Ices2S1UzAfBgNVHSMEGDAWgBQPNRLDe8jsOjHeuCB6/Ices2S1UzAP\nBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBAQAYcNgbLXyumpWpY4VS\nisXwsDa2FTuNddhkm8EnKF9s80YJKoL43rYi9WkgIBI/aCY89ZG6Yr/qQ2nZUxDx\nsVTwBV1kiPCe/5rRY61PhgvLipmM5DYiOaGbzOSSXbOefEFWM14PYtmXYsZOFOU3\naaC0M18T9/mp1zKUTIApM6zWWfUAOLQvUVlZN3WEj9IiF01BdCrob+nW2y1X5QWz\nPA/dBS73klJHu4UL8XHegFaXMu8lj/tyrhNXQY5S3w0CsBDLL8uA6hYLDFyB1up9\nMre3iC77l3k+baomV7X3Kd5onaN4Jws2DLuFNmRDbMH77dnr7jOFc4fg5ePM18gO\nMyJ+\n-----END CERTIFICATE-----\n"
+const GAL_CA_PEM: str = "-----BEGIN CERTIFICATE-----\nMIIDiTCCAnGgAwIBAgIJAMFO56WkVE1CMA0GCSqGSIb3DQEBBQUAMFsxCzAJBgNV\nBAYTAlVTMRMwEQYDVQQIDApDYWxpZm9ybmlhMRYwFAYDVQQHDA1Nb3VudGFpbiBW\naWV3MR8wHQYDVQQKDBZHb29nbGUgQXV0b21vdGl2ZSBMaW5rMB4XDTE0MDYwNjE4\nMjgxOVoXDTQ0MDYwNTE4MjgxOVowWzELMAkGA1UEBhMCVVMxEzARBgNVBAgMCkNh\nbGlmb3JuaWExFjAUBgNVBAcMDU1vdW50YWluIFZpZXcxHzAdBgNVBAoMFkdvb2ds\nZSBBdXRvbW90aXZlIExpbmswggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIB\nAQDUH+iIbwwVb74NdI5eBv/ACFmh4ml/NOW7gUVWdYX50n8uQQsHHLCNIhk5VV2H\nhanvAZ/XXHPuVAPadE2HpnNqePKF/RDo4eJo/+rOief8gBYq/Z+OQTZeLdNm+GoI\nHBrEjU4Ms8IdLuFW0jF8LlIRgekjLHpc7duUl3QpwBlmAWQK40T/SZjprlmhyqfJ\ng1rxFdnGbrSibmCsTmb3m6WZyZUyrcwmd7t6q3pHbMABO+o02asPG/YPj/SJo4+i\nfb5/Nk56f3hH9pBiPKQXJnVUdVLKMXSRgydDBsGSBol4C0JL77MNDrMR5jdafJ4j\nmWmsa2+mnzoAv9AxEL9T0LiNAgMBAAGjUDBOMB0GA1UdDgQWBBS5dqvv8DPQiwrM\nfgn8xKR91k7wgjAfBgNVHSMEGDAWgBS5dqvv8DPQiwrMfgn8xKR91k7wgjAMBgNV\nHRMEBTADAQH/MA0GCSqGSIb3DQEBBQUAA4IBAQDKcnBsrbB0Jbz2VGJKP2lwYB6P\ndCTCCpQu7dVp61UQOX+zWfd2hnNMnLs/r1xPO+eyN0vmw7sD05phaIhbXVauKWZi\n9WqWHTaR+9s6CTyBOc1Mye0DMj+4vHt+WLmf0lYjkYUVYvR1EImX8ktXzkVmOqn+\ne30siqlZ8pQpsOgegIKfJ+pNQM8c3eXVv3KFMUgjZW33SziZL8IMsLvSO+1LtH37\nKqbTEMP6XUwVuZopgGvaHU74eT/WSRGlL7vX4OL5/UXXP4qsGH2Zp7uQlErv4H9j\nkMs37UL1vGb4M8RM7Eyu9/RulepSmqZUF+3i+3eby8iGq/3OWk9wgJf7AXnx\n-----END CERTIFICATE-----\n"
+const EXPECTED_KEY_PEM: str = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC165MSrd79tJ6sCXFdZU6kckLQ\ndm1/EqrXa1v1Zi8KjJDsS0Z83SAv3aZp8B55UP6fV/ovArVtRfPFL4QpGymkffmORq6LQGlgp9uz\nV9msQ0PT6DeQ4GXX0cxdWG9DLPciOEPbOGEIipQ5e7BMuCm+hxdikDyWdSJDGQFmLUPz+MnOjjAP\nxIRNKZN+2UuSabMMteAFfirQpdoGvpvbiLpUhV1/i1DRvGw+5s0VNbFXrOg7+t5zQATbuA7Iex/2\ngVZg2nE7Y01B4bUiP2nv6hj5cW7cFBzXiNonx1MEoU90nKnF7AgwooifsDH2N9ksCE+uGkwMhMZv\nHUI77rZpP3IpAgMBAAECggEAHO69clAS0fjC74uE6xysmDzP4YWkPnyCjUY21t2Mh7n5ZotGR5+H\nefVffSPCRPsbs83zLTzaC+n/LhIzi7IVOmMKqJUXN3BkEgpAR9Kl/N6pz+7zv2fg6qUkQohJEb76\nAwg9yoS58fjQQCAq1tjHUtT7ZCKacDdq3o8AiPaUAx395SAl7mG7pE/OW1LpcvW1Q3V5cTSeb6tw\ns986Xq/EjiIPU2bbHDgXDcOH+geZjBruuciZwjjvOSNF4cOhDbtZs9S+/wyG6SPjrWJjkDKuCPMA\nCbSjnBYh8HCSxbkjaiG9UU8wMpWQrDX/atLh5HR0g5mOCkOpe20psU3ky5gwMQKBgQD5bS0eR/3S\nwHOY6StF+8iIQhWnqCAJuuvSuUGc+JGddxPJBsvM2OEVETEf+7TOH+lS3Oz9brLKPFr0Vvz+TLOC\n482bIwmQZOerzOl7XoJXoJl3M3SKTRfvFkE8seESr8Q4SwERKH/rhQtCnvyauveeiiNKXAhQfUk0\n77M/kTpKNQKBgQC6tvLpY5NDGPGMLfOodLs+2pKKxmOqDgrGswzLdTLQlK2+Sa9EoJRT6l+Yk82t\nBNAD+g0UZ2SYE1p5ivl7TWU1unEZTJqH5KUI+5aBFbv+ds6ougU/W/QMlItjHlCzwrq85+6WagRS\n1j/y7lkqkD/NBBU5vgCIJGiFSquoIDrmpQKBgD4kfUE2Hn8Lg8FtFmLxQBzymgKTWKgT8f0mOrqp\nE15v9HX5Q31d63YcOmkFhR51xOPoNwNNOS45q0+E/LM+2NqbdvZX3GIlQbMD8ofSHBdI4/NW1oo+\neuAOY2KDztehAvojdbiYpoY/N3b5tWW3f0n4kKJOG6QyErMlpTsJK8ShAoGBAJk4EFZdlDb3fSBf\nhRez0wRdMOwYqSifpVAxFkrPvgdUOs9wgBd8/rtuFUyL3bghvuHEjH816WKyXwhmdxwsAuX4PV9Z\ncWYaxyN78aG0SDUlIalsHWpE9xxruYZ5Fhitr7fdS/i6vxmLH6cm2J0JCpIey5w6wwz1c6AOCpdI\n+4zRAoGAB4sBaQwvCinybGMWuBZiQux4raYk9zo74OQ8s2YfowHD9/Q3Qh1SP8B0d/ty8mlfHZkc\nf10lhDQnlsfXdHbtT/mI7wAMKnI3yCRe3ggzEj2OHansc0yOU2tM3sWgbtaDMqGtkAMpCw6f4c/3\n9nI/45tviR91Lrs/msL3Q/IDbrI=\n-----END PRIVATE KEY-----\n"
+const EXPECTED_CERT_PEM: str = "-----BEGIN CERTIFICATE-----\nMIIDXzCCAkegAwIBAgIUBTdR1IFaEjGHZHr/3aY2ykbVrm8wDQYJKoZIhvcNAQELBQAwPzELMAkG\nA1UEBhMCVVMxEzARBgNVBAoMCkNhclNlcnZpY2UxGzAZBgNVBAMMEmNhcnNlcnZpY2UtZml4dHVy\nZTAeFw0yNjEyMjQwNDQ3MzNaFw00MDA5MDEwNDQ3MzNaMD8xCzAJBgNVBAYTAlVTMRMwEQYDVQQK\nDApDYXJTZXJ2aWNlMRswGQYDVQQDDBJjYXJzZXJ2aWNlLWZpeHR1cmUwggEiMA0GCSqGSIb3DQEB\nAQUAA4IBDwAwggEKAoIBAQC165MSrd79tJ6sCXFdZU6kckLQdm1/EqrXa1v1Zi8KjJDsS0Z83SAv\n3aZp8B55UP6fV/ovArVtRfPFL4QpGymkffmORq6LQGlgp9uzV9msQ0PT6DeQ4GXX0cxdWG9DLPci\nOEPbOGEIipQ5e7BMuCm+hxdikDyWdSJDGQFmLUPz+MnOjjAPxIRNKZN+2UuSabMMteAFfirQpdoG\nvpvbiLpUhV1/i1DRvGw+5s0VNbFXrOg7+t5zQATbuA7Iex/2gVZg2nE7Y01B4bUiP2nv6hj5cW7c\nFBzXiNonx1MEoU90nKnF7AgwooifsDH2N9ksCE+uGkwMhMZvHUI77rZpP3IpAgMBAAGjUzBRMB0G\nA1UdDgQWBBQPNRLDe8jsOjHeuCB6/Ices2S1UzAfBgNVHSMEGDAWgBQPNRLDe8jsOjHeuCB6/Ice\ns2S1UzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBAQAYcNgbLXyumpWpY4VSisXw\nsDa2FTuNddhkm8EnKF9s80YJKoL43rYi9WkgIBI/aCY89ZG6Yr/qQ2nZUxDxsVTwBV1kiPCe/5rR\nY61PhgvLipmM5DYiOaGbzOSSXbOefEFWM14PYtmXYsZOFOU3aaC0M18T9/mp1zKUTIApM6zWWfUA\nOLQvUVlZN3WEj9IiF01BdCrob+nW2y1X5QWzPA/dBS73klJHu4UL8XHegFaXMu8lj/tyrhNXQY5S\n3w0CsBDLL8uA6hYLDFyB1up9Mre3iC77l3k+baomV7X3Kd5onaN4Jws2DLuFNmRDbMH77dnr7jOF\nc4fg5ePM18gOMyJ+\n-----END CERTIFICATE-----\n"
+
+// ---- synthetic DEX builder -------------------------------------------------
+
+fn push_array(mut dex: Vec<u8>, data: Vec<u8>) {
+    dex.push(0u8)
+    dex.push(3u8)
+    dex.push(1u8)
+    dex.push(0u8)
+    let n = data.len()
+    dex.push((n & 0xFF).to_u8())
+    dex.push(((n >> 8) & 0xFF).to_u8())
+    dex.push(((n >> 16) & 0xFF).to_u8())
+    dex.push(((n >> 24) & 0xFF).to_u8())
+    for b in data { dex.push(b) }
+}
+
+fn build_dex_with(salt: Vec<u8>, ct: Vec<u8>) -> Vec<u8> {
+    let dex: Vec<u8> = []
+    let magic: Vec<u8> = [0x64u8, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35, 0x00]
+    for b in magic { dex.push(b) }
+    let z: u64 = 0
+    while z < 60 {
+        dex.push(0u8)
+        z += 1
+    }
+    push_array(mut dex, salt)
+    push_array(mut dex, ct)
+    let e: u64 = 0
+    while e < 8 {
+        dex.push(0u8)
+        e += 1
+    }
+    for b in std.bytes.of_str(CARSERVICE_PEM) { dex.push(b) }
+    dex.push(0u8)
+    for b in std.bytes.of_str(GAL_CA_PEM) { dex.push(b) }
+    dex.push(0u8)
+    dex
+}
+
+fn build_dex() -> Vec<u8> {
+    build_dex_with(hex(SALT_HEX), hex(CT_HEX))
+}
+
+// ---- tests -----------------------------------------------------------------
+
+test "aosp base64 decodes skip-filtered input" {
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVsbG8=").view_of()) == .Some(hex("48656c6c6f"))
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGU=").view_of()) == .Some(hex("4865"))
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("aGVsbG8gd29ybGQ=").view_of()) == .Some(hex("68656c6c6f20776f726c64"))
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("AAAA====").view_of()) == .None
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVsb\nG8=").view_of()) == .Some(hex("48656c6c6f"))
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVsbG8=  ").view_of()) == .Some(hex("48656c6c6f"))
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVsbG8=!").view_of()) == .Some(hex("48656c6c6f"))
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVsbG8= \n\t").view_of()) == .Some(hex("48656c6c6f"))
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("S GVs bG8=").view_of()) == .Some(hex("48656c6c6f"))
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVs").view_of()) == .Some(hex("48656c"))
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVsbG8").view_of()) == .Some(hex("48656c6c6f"))
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVsbG8S").view_of()) == .Some(hex("48656c6c6f12"))
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVsbG8SGU=").view_of()) == .None
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SG").view_of()) == .Some(hex("48"))
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGV").view_of()) == .Some(hex("4865"))
+
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("=SGV").view_of()) == .None
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVsbG8=A=").view_of()) == .None
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVsbG8====").view_of()) == .None
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("A").view_of()) == .None
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("S").view_of()) == .None
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVsbG8=\nSGU=").view_of()) == .None
+    assert linux_auto.aaextract.aosp_base64_decode(std.bytes.of_str("SGVsbG8==SGU=").view_of()) == .None
+}
+
+test "kdf derives the known key and iv" {
+    let salt = hex(SALT_HEX)
+    let car = std.bytes.of_str(KDF_CAR_PEM).view_of()
+    let gal = std.bytes.of_str(GAL_CA_PEM).view_of()
+    let (k, iv) = linux_auto.aaextract.derive_key_material(salt.view_of(), car, gal)
+    assert k == hex(KDF_KEY_HEX)
+    assert iv == hex(KDF_IV_HEX)
+    let (k2, _iv2) = linux_auto.aaextract.derive_key_material(salt.view_of(), gal, car)
+    assert k2 != k
+}
+
+test "limb multiplication matches reference vectors" {
+    let a = limbs("0xd2e6b438")
+    let b = limbs("0xf2a74de4")
+    let p = limbs("0xba3559e0 0xc7e7eb07")
+    assert linux_auto.aaextract.limbs_cmp(a, p) < 0
+    assert linux_auto.aaextract.limbs_cmp(b, p) < 0
+    assert linux_auto.aaextract.limbs_mul(a, b) == p
+
+    let a = limbs("0x269e0d37 0xe513270e")
+    let b = limbs("0xa6a3a450")
+    let p = limbs("0x65e05d30 0xe60e585d 0x951cd98c")
+    assert linux_auto.aaextract.limbs_cmp(a, p) < 0
+    assert linux_auto.aaextract.limbs_mul(a, b) == p
+
+    let a = limbs("0xc5c7fd0 0x128b2f33 0xd23f0824")
+    let b = limbs("0x892f902b 0x9818e811")
+    let p = limbs("0xe29e77f0 0x856366b8 0xabdb0674 0xb49f679a 0x7ce9e155")
+    assert linux_auto.aaextract.limbs_mul(a, b) == p
+
+    let a = limbs("0x5d9dc9f8 0x9531985d 0xed90475 0xe8e25d94 0x81e74ef5")
+    let b = limbs("0x36f675cc 0x99950d8 0x1600a35a 0x6f03675a 0xeb0d549b")
+    let p = limbs("0x1b5b49a0 0x63173daa 0x850e434e 0xaeb70f0e 0xe4de9392 0x2f2fe71a 0xb4abd7da 0x4605fdaf 0x848f2418 0x77461929")
+    assert linux_auto.aaextract.limbs_mul(a, b) == p
+
+    let a = limbs("0x11e20b8f 0x3d9c1724 0x1738f7d9 0x8d116ece 0x6cad4a26 0xf21ddb6 0xd3ac94af")
+    let b = limbs("0x90c192cf")
+    let p = limbs("0x872de6a1 0x92a9ea48 0x51d98d7d 0x78b9af40 0x4ad31a18 0x507db8d7 0x25d5856d 0x77b12222")
+    assert linux_auto.aaextract.limbs_mul(a, b) == p
+
+    let a = limbs("0x913a4a35 0x34efb33f 0x8507d49 0x8a234a5c 0x9abaf79e 0xb429efc 0x287feb85 0x384b0111 0xe112afc4 0x16413cb1 0x8a4d17ef 0x99773374 0x5e8257a0 0xabcce97b 0x99064e7 0xe3cd9b23 0xfe4cb382 0x5af456fc 0x6eb2ca3c 0x52dcecfd 0xb4ce1fe9 0x11311ffb 0xccd8e115 0x13c906cb 0xf8919d77 0xd2b9419c 0x2009baeb 0x4215a7a8 0x45fbc888 0x7398e92b 0x47fdd2c0 0xf96d2d1e")
+    let b = limbs("0x203ae6a5 0x854aaba8 0x882468 0x41539be 0x2a903fcd 0x3ff2ee59 0x6a0452d6 0xbce7ee96 0x50b3c2ba 0x948b631e 0x3f5bf40c 0xcea8ba05 0x15bbfe76 0x8fb9681 0x9a87e4a5 0xba71194c 0x7b4d6535 0x5a798af9 0x67649813 0x3fa0d14 0xcdad04d0 0xea5f9893 0x44a09453 0xadbe49af 0x7532d094 0xc6b30ccb 0x63aa0e0a 0xda928ac6 0xa874bb3e 0xf18c2df3 0x63934318 0xbab6f2e9")
+    let p = limbs("0x693f7229 0x423beeb6 0x84c66f1d 0xae1a4c0c 0xd92c084f 0xb031f637 0x30a2889f 0xa9c5ec08 0xa14f749c 0x27c75304 0x1cd788da 0x716edc14 0xefea18f9 0xb5223f69 0x634d41e1 0x60da713b 0x1ff68156 0xb80ec87b 0x734004db 0xe83bfade 0x35b157ac 0x3ee6cd15 0x50d1bc6c 0x855d7f8b 0xdb88ba54 0xda06be9b 0x7e2ad0a5 0xcb5e005 0x4b9269b3 0x29937ed9 0xfc4844d 0xc9ce8e30 0x2d43f3f8 0x43190166 0x3c967522 0x87176290 0x4cb829be 0x94397bb0 0x3861088a 0x223843db 0x6f432cf7 0xd1cc5d58 0x90e065d7 0x43d3e837 0x57d9ac43 0x60a7dbb3 0xae8b4069 0x7df98e46 0x291b29a4 0xf3c52f84 0x2b56d45 0x9f57fa2f 0x1e7950fe 0xdda669f0 0x7cdd202f 0x90ec4b46 0x662f0a8c 0xd76b5bf5 0x6d7f12aa 0x7242d076 0x5d654ea4 0x9eac0971 0xaddefdb4 0xb5eb9312")
+    assert linux_auto.aaextract.limbs_mul(a, b) == p
+}
+
+test "pkcs8 parses the fixture key" {
+    let der_opt = linux_auto.aaextract.pem_decode(std.bytes.of_str(EXPECTED_KEY_PEM).view_of())
+    let .Some(der) = der_opt else {
+        assert false
+        return
+    }
+    let info = linux_auto.aaextract.parse_pkcs8(der.view_of())?
+    assert info.version == 0
+    assert info.n_bits == 2048
+    assert info.consistent
+    assert info.n.len() > 0
+}
+
+test "cert parser reads the fixture certificates" {
+    let car_opt = linux_auto.aaextract.pem_decode(std.bytes.of_str(CARSERVICE_PEM).view_of())
+    let .Some(car_der) = car_opt else {
+        assert false
+        return
+    }
+    let car = linux_auto.aaextract.parse_cert(car_der.view_of())?
+    let car_subj = std.text.join(car.subject_values, " ")
+    assert std.text.contains(car_subj, "CarService")
+    assert car.modulus.len() > 0
+
+    let gal_opt = linux_auto.aaextract.pem_decode(std.bytes.of_str(GAL_CA_PEM).view_of())
+    let .Some(gal_der) = gal_opt else {
+        assert false
+        return
+    }
+    let gal = linux_auto.aaextract.parse_cert(gal_der.view_of())?
+    let gal_subj = std.text.join(gal.subject_values, " ")
+    assert std.text.contains(gal_subj, "Google Automotive Link")
+    let .Some(nb) = gal.not_before else {
+        assert false
+        return
+    }
+    let .Some(na) = gal.not_after else {
+        assert false
+        return
+    }
+    assert nb.ns == 1402079299000000000
+    assert na.ns == 2348764099000000000
+
+    assert linux_auto.aaextract.days_from_civil(1970, 1, 1) == 0
+    assert linux_auto.aaextract.days_from_civil(2014, 6, 6) == 16227
+    assert linux_auto.aaextract.days_from_civil(2026, 12, 31) == 20818
+    assert linux_auto.aaextract.days_from_civil(2044, 6, 5) == 27184
+}
+
+test "pem encode matches the reference byte for byte" {
+    let der_opt = linux_auto.aaextract.pem_decode(std.bytes.of_str(EXPECTED_KEY_PEM).view_of())
+    let .Some(der) = der_opt else {
+        assert false
+        return
+    }
+    let enc = linux_auto.aaextract.pem_encode(der.view_of(), "PRIVATE KEY")
+    assert enc == std.bytes.of_str(EXPECTED_KEY_PEM)
+
+    let cder_opt = linux_auto.aaextract.pem_decode(std.bytes.of_str(CARSERVICE_PEM).view_of())
+    let .Some(cder) = cder_opt else {
+        assert false
+        return
+    }
+    let cenc = linux_auto.aaextract.pem_encode(cder.view_of(), "CERTIFICATE")
+    assert cenc == std.bytes.of_str(EXPECTED_CERT_PEM)
+}
+
+test "dex scan finds certs and array payloads" {
+    let dex = build_dex()
+    let certs = linux_auto.aaextract.find_cert_strings(dex.view_of())
+    assert certs.len() == 2
+    assert certs[0].0 == 2076
+    assert certs[1].0 == 3306
+
+    let arrays = linux_auto.aaextract.find_byte_arrays(dex.view_of())
+    assert arrays.len() == 2
+    assert arrays[0].0 == 68 && arrays[0].1 == 256
+    assert arrays[1].0 == 332 && arrays[1].1 == 1728
+
+    let (pairs, _salts, _ciphers) = linux_auto.aaextract.find_candidates("classes.dex", arrays)
+    assert pairs.len() == 1
+    assert pairs[0].salt_off == 68 && pairs[0].enc_off == 332
+
+    let car = std.bytes.of_str(CARSERVICE_PEM).view_of()
+    let gal = std.bytes.of_str(GAL_CA_PEM).view_of()
+    let r = linux_auto.aaextract.try_extract(pairs[0], car, gal)
+    let .Some(t) = r else {
+        assert false
+        return
+    }
+    let want = linux_auto.aaextract.pem_decode(std.bytes.of_str(EXPECTED_KEY_PEM).view_of()) ?? []
+    assert t.0 == want
+    assert t.1.consistent
+}
+
+test "extract blobs recovers the fixture key" {
+    let dex = build_dex()
+    let blobs: Vec<(str, Vec<u8>)> = [("classes.dex", dex)]
+    let (lines, ex) = linux_auto.aaextract.extract_blobs(blobs, false, .None)
+    let .Some(e) = ex else {
+        assert any_line_contains(lines, "FAILED")
+        assert false
+        return
+    }
+    assert e.key_pem == std.bytes.of_str(EXPECTED_KEY_PEM)
+    assert e.cert_pem == std.bytes.of_str(EXPECTED_CERT_PEM)
+    assert e.ca_pem == std.bytes.of_str(GAL_CA_PEM)
+    assert e.modulus_matches
+    assert e.key_bits == 2048
+    assert e.salt == hex(SALT_HEX)
+    assert e.enc == hex(CT_HEX)
+    assert e.dex == "classes.dex"
+    assert e.salt_off == 68
+    assert e.enc_off == 332
+}
+
+test "extract from file handles apk and nested apkm" {
+    provide { std.sys.MemFs } {
+        let dex = build_dex()
+        let manifest: Vec<u8> = [3u8, 0, 8, 0, 102, 97, 107, 101]
+        let a = zip.Archive.new()
+        zip.Archive.put(mut a, "AndroidManifest.xml", manifest.view_of(), zip.Method.Stored)?
+        zip.Archive.put(mut a, "classes.dex", dex.view_of(), zip.Method.Stored)?
+        let apk = zip.Archive.to_bytes(a)
+        std.sys.Fs.write("fixture.apk", apk)?
+
+        let (lines, ex) = linux_auto.aaextract.extract_from_file("fixture.apk", false, .Some(20818))
+        let .Some(e) = ex else {
+            assert false
+            return
+        }
+        assert e.key_pem == std.bytes.of_str(EXPECTED_KEY_PEM)
+        assert any_line_starts(lines, "Found 2 embedded certificate(s)")
+        assert any_line_contains(lines, "cert validity ends")
+
+        let info: Vec<u8> = [123u8, 34, 97, 34, 58, 49, 125]
+        let b = zip.Archive.new()
+        zip.Archive.put(mut b, "info.json", info.view_of(), zip.Method.Stored)?
+        zip.Archive.put(mut b, "base.apk", apk.view_of(), zip.Method.Stored)?
+        let apkm = zip.Archive.to_bytes(b)
+        std.sys.Fs.write("fixture.apkm", apkm)?
+
+        let (_lines2, ex2) = linux_auto.aaextract.extract_from_file("fixture.apkm", false, .None)
+        let .Some(e2) = ex2 else {
+            assert false
+            return
+        }
+        assert e2.key_pem == std.bytes.of_str(EXPECTED_KEY_PEM)
+        assert e2.cert_pem == std.bytes.of_str(EXPECTED_CERT_PEM)
+    }
+}
+
+test "extract blobs fails cleanly without the key blob" {
+    let bad_salt = std.Vec.filled<u8>(256, 0x5Au8)
+    let dex = build_dex_with(bad_salt, hex(CT_HEX))
+    let blobs: Vec<(str, Vec<u8>)> = [("classes.dex", dex)]
+    let (lines, ex) = linux_auto.aaextract.extract_blobs(blobs, false, .None)
+    assert ex is .None
+    assert any_line_contains(lines, "FAILED")
+}
+
+test "self test passes" {
+    let (ok, _lines) = linux_auto.aaextract.self_test()
+    assert ok
+}
