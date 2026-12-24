@@ -1,0 +1,192 @@
+namespace linux_auto.aes_tests
+
+/// Decode a lowercase/uppercase hex string into bytes.
+fn hex(s: str) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(s.len() / 2)
+    let i: u64 = 0
+    while i < s.len() {
+        out.push((hex_digit(s.byte(i)) << 4) | hex_digit(s.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+fn hex_digit(c: u8) -> u8 {
+    if c >= 48 && c <= 57 {
+        c - 48
+    } else if c >= 97 && c <= 102 {
+        c - 87
+    } else {
+        c - 55
+    }
+}
+
+/// `n` bytes 0, 1, 2, ...
+fn seq_bytes(n: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n {
+        out.push(i.to_u8())
+        i += 1
+    }
+    out
+}
+
+/// `n` bytes `(i * 7) % 256`, matching the reference self-test buffer.
+fn pattern_bytes(n: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n {
+        out.push(((i * 7) % 256).to_u8())
+        i += 1
+    }
+    out
+}
+
+/// IV 0,1,..,15 with the first byte flipped to 1 (0 ^ 1).
+fn flipped_iv() -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(16)
+    out.push(1u8)
+    let i: u64 = 1
+    while i < 16 {
+        out.push(i.to_u8())
+        i += 1
+    }
+    out
+}
+
+test "FIPS-197 AES-128 block vector" {
+    let key = hex("000102030405060708090a0b0c0d0e0f")
+    let pt = hex("00112233445566778899aabbccddeeff")
+    let ct = hex("69c4e0d86a7b0430d8cdb78070b4c55a")
+    let k = linux_auto.aes.Key.new(key)?
+    assert linux_auto.aes.Key.encrypt_block(k, pt) == ct
+    assert linux_auto.aes.Key.decrypt_block(k, ct) == pt
+}
+
+test "AES-128 single block decrypt known answer" {
+    let key = hex("000102030405060708090a0b0c0d0e0f")
+    let ct = hex("69c4e0d86a7b0430d8cdb78070b4c55a")
+    let pt = hex("00112233445566778899aabbccddeeff")
+    let k = linux_auto.aes.Key.new(key)?
+    assert linux_auto.aes.Key.decrypt_block(k, ct) == pt
+}
+
+test "FIPS-197 AES-192 block vector" {
+    let key = hex("000102030405060708090a0b0c0d0e0f1011121314151617")
+    let pt = hex("00112233445566778899aabbccddeeff")
+    let ct = hex("dda97ca4864cdfe06eaf70a0ec0d7191")
+    let k = linux_auto.aes.Key.new(key)?
+    assert linux_auto.aes.Key.encrypt_block(k, pt) == ct
+    assert linux_auto.aes.Key.decrypt_block(k, ct) == pt
+}
+
+test "FIPS-197 AES-256 block vector" {
+    let key = hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let pt = hex("00112233445566778899aabbccddeeff")
+    let ct = hex("8ea2b7ca516745bfeafc49904b496089")
+    let k = linux_auto.aes.Key.new(key)?
+    assert linux_auto.aes.Key.encrypt_block(k, pt) == ct
+    assert linux_auto.aes.Key.decrypt_block(k, ct) == pt
+}
+
+test "AES-256-CBC known answer" {
+    let key = seq_bytes(32)
+    let iv = seq_bytes(16)
+    let data = pattern_bytes(112)
+    let ct = hex("e06800f57a2c335693dab40a037696f9e6b291582e735bfdfe27ec0cc36eb05c0bc18a9fb511500ef6f53694761810d9490f980a703aa1b0a94d6b62d123f5db8c8bc789c2b2a673252c7d3cade3952980032266c8989bc78a29ff2f8fa734679442435da0709ee5c4a60540bb1a8c73")
+    let enc = linux_auto.aes.cbc_encrypt(key, iv, data)?
+    assert enc == ct
+    assert linux_auto.aes.cbc_decrypt(key, iv, ct)? == data
+}
+
+test "CBC roundtrip for 128 192 256 over 112 and 160 byte buffers" {
+    let iv = seq_bytes(16)
+    let d112 = pattern_bytes(112)
+    let d160 = pattern_bytes(160)
+    let k16 = seq_bytes(16)
+    let k24 = seq_bytes(24)
+    let k32 = seq_bytes(32)
+
+    let c = linux_auto.aes.cbc_encrypt(k16, iv, d112)?
+    assert linux_auto.aes.cbc_decrypt(k16, iv, c)? == d112
+    let c = linux_auto.aes.cbc_encrypt(k24, iv, d112)?
+    assert linux_auto.aes.cbc_decrypt(k24, iv, c)? == d112
+    let c = linux_auto.aes.cbc_encrypt(k32, iv, d112)?
+    assert linux_auto.aes.cbc_decrypt(k32, iv, c)? == d112
+
+    let c = linux_auto.aes.cbc_encrypt(k16, iv, d160)?
+    assert linux_auto.aes.cbc_decrypt(k16, iv, c)? == d160
+    let c = linux_auto.aes.cbc_encrypt(k24, iv, d160)?
+    assert linux_auto.aes.cbc_decrypt(k24, iv, c)? == d160
+    let c = linux_auto.aes.cbc_encrypt(k32, iv, d160)?
+    assert linux_auto.aes.cbc_decrypt(k32, iv, c)? == d160
+}
+
+test "CBC chaining depends on the IV" {
+    let key = seq_bytes(32)
+    let iv = seq_bytes(16)
+    let data = pattern_bytes(112)
+    let ct = linux_auto.aes.cbc_encrypt(key, iv, data)?
+    let dec = linux_auto.aes.cbc_decrypt(key, flipped_iv(), ct)?
+    assert dec != data
+}
+
+test "bad key length fails with ERR_KEY" {
+    let short = try {
+        let _k = linux_auto.aes.Key.new(seq_bytes(15))?
+        false
+    } catch {
+        linux_auto.aes.Error { code } => code == linux_auto.aes.ERR_KEY,
+    }
+    assert short
+    let long = try {
+        let _k = linux_auto.aes.Key.new(seq_bytes(17))?
+        false
+    } catch {
+        linux_auto.aes.Error { code } => code == linux_auto.aes.ERR_KEY,
+    }
+    assert long
+}
+
+test "CBC block and IV length failures" {
+    let key = seq_bytes(32)
+    let iv = seq_bytes(16)
+    let ragged = pattern_bytes(100)
+    let bad_block = try {
+        let _v = linux_auto.aes.cbc_decrypt(key, iv, ragged)?
+        false
+    } catch {
+        linux_auto.aes.Error { code } => code == linux_auto.aes.ERR_BLOCK,
+    }
+    assert bad_block
+    let bad_iv = try {
+        let _v = linux_auto.aes.cbc_decrypt(key, seq_bytes(15), pattern_bytes(16))?
+        false
+    } catch {
+        linux_auto.aes.Error { code } => code == linux_auto.aes.ERR_BLOCK,
+    }
+    assert bad_iv
+    let bad_iv_enc = try {
+        let _v = linux_auto.aes.cbc_encrypt(key, seq_bytes(17), pattern_bytes(16))?
+        false
+    } catch {
+        linux_auto.aes.Error { code } => code == linux_auto.aes.ERR_BLOCK,
+    }
+    assert bad_iv_enc
+}
+
+test "key expansion shape and prefix" {
+    let k16 = seq_bytes(16)
+    let k24 = seq_bytes(24)
+    let k32 = seq_bytes(32)
+    let e16 = linux_auto.aes.Key.new(k16)?
+    let e24 = linux_auto.aes.Key.new(k24)?
+    let e32 = linux_auto.aes.Key.new(k32)?
+    assert e16.round_keys.len() == 176
+    assert e24.round_keys.len() == 208
+    assert e32.round_keys.len() == 240
+    assert e16.round_keys.view_of()[0..16].to_vec() == k16
+    assert e24.round_keys.view_of()[0..24].to_vec() == k24
+    assert e32.round_keys.view_of()[0..32].to_vec() == k32
+}

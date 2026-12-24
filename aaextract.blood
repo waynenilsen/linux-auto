@@ -1,0 +1,1657 @@
+namespace linux_auto.aaextract
+
+// Offline Android Auto (com.google.android.projection.gearhead) CarService RSA
+// private-key extractor.  Ports AARE's extract_key.py: it scans DEX blobs for the
+// embedded CarService + Google Automotive Link certificate PEMs and for the two
+// Dalvik `fill-array-data-payload` byte arrays (KDF salt + AES-256-CBC blob),
+// re-derives the app's KDF, decrypts, and validates the PKCS#8 RSA key
+// (n == p*q) against the CarService certificate before writing anything.
+//
+// See the AARE wiki page "AA key extraction".
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+pub const ERR_IO: u16 = 1
+pub const ERR_NO_DEX: u16 = 2
+pub const ERR_NO_CERT: u16 = 3
+pub const ERR_FAILED: u16 = 4
+pub const ERR_ASN1: u16 = 5
+
+pub const PEM_BEGIN_TEXT: str = "-----BEGIN CERTIFICATE-----"
+pub const PEM_END_TEXT: str = "-----END CERTIFICATE-----"
+
+/// Google Automotive Link root CA, shipped with every Android Auto build.
+pub const GAL_CA_PEM_TEXT: str = "-----BEGIN CERTIFICATE-----\nMIIDiTCCAnGgAwIBAgIJAMFO56WkVE1CMA0GCSqGSIb3DQEBBQUAMFsxCzAJBgNV\nBAYTAlVTMRMwEQYDVQQIDApDYWxpZm9ybmlhMRYwFAYDVQQHDA1Nb3VudGFpbiBW\naWV3MR8wHQYDVQQKDBZHb29nbGUgQXV0b21vdGl2ZSBMaW5rMB4XDTE0MDYwNjE4\nMjgxOVoXDTQ0MDYwNTE4MjgxOVowWzELMAkGA1UEBhMCVVMxEzARBgNVBAgMCkNh\nbGlmb3JuaWExFjAUBgNVBAcMDU1vdW50YWluIFZpZXcxHzAdBgNVBAoMFkdvb2ds\nZSBBdXRvbW90aXZlIExpbmswggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIB\nAQDUH+iIbwwVb74NdI5eBv/ACFmh4ml/NOW7gUVWdYX50n8uQQsHHLCNIhk5VV2H\nhanvAZ/XXHPuVAPadE2HpnNqePKF/RDo4eJo/+rOief8gBYq/Z+OQTZeLdNm+GoI\nHBrEjU4Ms8IdLuFW0jF8LlIRgekjLHpc7duUl3QpwBlmAWQK40T/SZjprlmhyqfJ\ng1rxFdnGbrSibmCsTmb3m6WZyZUyrcwmd7t6q3pHbMABO+o02asPG/YPj/SJo4+i\nfb5/Nk56f3hH9pBiPKQXJnVUdVLKMXSRgydDBsGSBol4C0JL77MNDrMR5jdafJ4j\nmWmsa2+mnzoAv9AxEL9T0LiNAgMBAAGjUDBOMB0GA1UdDgQWBBS5dqvv8DPQiwrM\nfgn8xKR91k7wgjAfBgNVHSMEGDAWgBS5dqvv8DPQiwrMfgn8xKR91k7wgjAMBgNV\nHRMEBTADAQH/MA0GCSqGSIb3DQEBBQUAA4IBAQDKcnBsrbB0Jbz2VGJKP2lwYB6P\ndCTCCpQu7dVp61UQOX+zWfd2hnNMnLs/r1xPO+eyN0vmw7sD05phaIhbXVauKWZi\n9WqWHTaR+9s6CTyBOc1Mye0DMj+4vHt+WLmf0lYjkYUVYvR1EImX8ktXzkVmOqn+\ne30siqlZ8pQpsOgegIKfJ+pNQM8c3eXVv3KFMUgjZW33SziZL8IMsLvSO+1LtH37\nKqbTEMP6XUwVuZopgGvaHU74eT/WSRGlL7vX4OL5/UXXP4qsGH2Zp7uQlErv4H9j\nkMs37UL1vGb4M8RM7Eyu9/RulepSmqZUF+3i+3eby8iGq/3OWk9wgJf7AXnx\n-----END CERTIFICATE-----\n"
+
+/// Bounds on a Dalvik byte-array payload worth treating as salt or ciphertext.
+pub const ARRAY_MIN: u64 = 64
+pub const ARRAY_MAX: u64 = 1048576
+
+// ---------------------------------------------------------------------------
+// byte helpers
+// ---------------------------------------------------------------------------
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn matches_at(data: [u8], at: u64, needle: str) -> bool {
+    let n = needle.len()
+    if at + n > data.len() { return false }
+    let k: u64 = 0
+    while k < n {
+        if data[at + k] != needle.byte(k) { return false }
+        k += 1
+    }
+    true
+}
+
+priv fn index_of_bytes(data: [u8], needle: str, from: u64) -> Option<u64> {
+    let n = needle.len()
+    if n == 0 { return .Some(from) }
+    if data.len() < n { return .None }
+    let last = data.len() - n
+    let i = from
+    while i <= last {
+        if matches_at(data, i, needle) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn index_of_byte(data: [u8], b: u8, from: u64) -> Option<u64> {
+    let i = from
+    while i < data.len() {
+        if data[i] == b { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn read_u32_le(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() | (data[at + 1].to_u32() << 8) | (data[at + 2].to_u32() << 16) | (data[at + 3].to_u32() << 24)
+}
+
+// ---------------------------------------------------------------------------
+// DEX scanning
+// ---------------------------------------------------------------------------
+
+/// Every `-----BEGIN CERTIFICATE-----` ... up to the next NUL byte, deduped by
+/// content within one DEX, in first-occurrence order.
+pub fn find_cert_strings(dex: [u8]) -> Vec<(u64, Vec<u8>)> {
+    let out: Vec<(u64, Vec<u8>)> = []
+    let scan = 0
+    while scan + PEM_BEGIN_TEXT.len() <= dex.len() {
+        let .Some(begin) = index_of_bytes(dex, PEM_BEGIN_TEXT, scan) else { break }
+        let end_opt = index_of_bytes(dex, PEM_END_TEXT, begin)
+        let nul_opt: Option<u64> = if end_opt is .Some(e) {
+            index_of_byte(dex, 0, e + PEM_END_TEXT.len())
+        } else {
+            .None
+        }
+        if nul_opt is .Some(nul) {
+            let s = dex[begin..nul].to_vec()
+            if !cert_seen(out, s.view_of()) { out.push((begin, move s)) }
+        }
+        scan = begin + PEM_BEGIN_TEXT.len()
+    }
+    out
+}
+
+priv fn cert_seen(out: Vec<(u64, Vec<u8>)>, s: [u8]) -> bool {
+    let i: u64 = 0
+    while i < out.len() {
+        if bytes_eq(out[i].1.view_of(), s) { return true }
+        i += 1
+    }
+    false
+}
+
+/// Every Dalvik `array-payload` pseudo-structure holding 1-byte elements:
+/// u16 ident 0x0300, u16 element_width 1, u32 size, data.  Offsets are even.
+pub fn find_byte_arrays(dex: [u8]) -> Vec<(u64, u64, Vec<u8>)> {
+    let out: Vec<(u64, u64, Vec<u8>)> = []
+    let i: u64 = 0
+    while i + 8 <= dex.len() {
+        if dex[i] == 0 && dex[i + 1] == 3 && dex[i + 2] == 1 && dex[i + 3] == 0 {
+            if i % 2 == 0 {
+                let size = read_u32_le(dex, i + 4).to_u64()
+                if size >= ARRAY_MIN && size <= ARRAY_MAX && i + 8 + size <= dex.len() {
+                    out.push((i, size, dex[i + 8..i + 8 + size].to_vec()))
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// candidate pairing
+// ---------------------------------------------------------------------------
+
+pub struct Candidate {
+    pub dex: str
+    pub salt_off: u64
+    pub enc_off: u64
+    pub salt: Vec<u8>
+    pub enc: Vec<u8>
+}
+
+/// Pair each byte array with a following ciphertext-shaped array, and also
+/// return the looser per-size salt/cipher lists for the brute-force fallback.
+pub fn find_candidates(dex_label: str, arrays: Vec<(u64, u64, Vec<u8>)>) -> (Vec<Candidate>, Vec<(u64, u64, Vec<u8>)>, Vec<(u64, u64, Vec<u8>)>) {
+    let by_off: Map<u64, (u64, u64, Vec<u8>)> = Map.new()
+    let i: u64 = 0
+    while i < arrays.len() {
+        by_off.insert(arrays[i].0, arrays[i].clone())
+        i += 1
+    }
+    let pairs: Vec<Candidate> = []
+    let salts: Vec<(u64, u64, Vec<u8>)> = []
+    let ciphers: Vec<(u64, u64, Vec<u8>)> = []
+    let k: u64 = 0
+    while k < arrays.len() {
+        let off = arrays[k].0
+        let size = arrays[k].1
+        if size == 256 { salts.push(arrays[k].clone()) }
+        if size >= 512 && size % 16 == 0 { ciphers.push(arrays[k].clone()) }
+        let deltas: [u64; 2] = [8 + size, 8 + size + 2]
+        let d: u64 = 0
+        while d < 2 {
+            let target = off + deltas[d]
+            let nxt = by_off.get_cloned(target)
+            if nxt is .Some(nv) {
+                if nv.1 >= 512 && nv.1 % 16 == 0 {
+                    pairs.push(Candidate {
+                        dex: dex_label.clone(),
+                        salt_off: off,
+                        enc_off: nv.0,
+                        salt: arrays[k].2.clone(),
+                        enc: nv.2.clone(),
+                    })
+                }
+            }
+            d += 1
+        }
+        k += 1
+    }
+    (pairs, salts, ciphers)
+}
+
+// ---------------------------------------------------------------------------
+// the app's KDF (uga.bl / ivq / jep)
+// ---------------------------------------------------------------------------
+
+/// Flat 48 x 256 substitution tables derived from the salt.
+priv fn make_tables(salt: [u8]) -> Vec<u8> {
+    let n = salt.len()
+    let t = Vec.with_capacity<u8>(48 * 256)
+    let j: u64 = 0
+    while j < 48 {
+        let v: u64 = 0
+        while v < 256 {
+            let rotated = (v >> 7) | (v << 1)
+            let x = ((rotated + 33) ^ salt[j % n].to_u64()) & 0xFF
+            t.push(x.to_u8())
+            v += 1
+        }
+        j += 1
+    }
+    t
+}
+
+/// Port of `uga.bl(src, buf, salt)`: for every source byte, all 48 accumulator
+/// slots are substituted and XORed with that byte.  `src` is read once per outer
+/// iteration here (it is a distinct array from `buf`).
+priv fn tweak_external(src: [u8], mut buf: Vec<u8>, tables: [u8]) {
+    for b in src {
+        let j: u64 = 0
+        while j < 48 {
+            buf[j] = tables[j * 256 + buf[j].to_u64()] ^ b
+            j += 1
+        }
+    }
+}
+
+/// Self-mixing round: `src` and `buf` are the same array, so the source byte is
+/// re-read on EVERY inner iteration and later slots see the updated accumulator.
+/// Hoisting `buf[i]` out of the inner loop breaks the derivation.
+priv fn tweak_self(mut buf: Vec<u8>, tables: [u8]) {
+    let n = buf.len()
+    let i: u64 = 0
+    while i < n {
+        let j: u64 = 0
+        while j < 48 {
+            let s = buf[i]
+            buf[j] = tables[j * 256 + buf[j].to_u64()] ^ s
+            j += 1
+        }
+        i += 1
+    }
+}
+
+/// buf = zeros(48); mix(cert1); mix(cert2); mix(buf) x7; key = buf[0:32], IV = buf[32:48].
+pub fn derive_key_material(salt: [u8], cert1: [u8], cert2: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let tables = make_tables(salt)
+    let buf = Vec.zeroed_u8(48)
+    tweak_external(cert1, mut buf, tables.view_of())
+    tweak_external(cert2, mut buf, tables.view_of())
+    let r: u64 = 0
+    while r < 7 {
+        tweak_self(mut buf, tables.view_of())
+        r += 1
+    }
+    (buf[0..32].to_vec(), buf[32..48].to_vec())
+}
+
+// ---------------------------------------------------------------------------
+// AOSP android.util.Base64 decoder (skip-filtering)
+// ---------------------------------------------------------------------------
+
+priv const DECODE: [i8; 128] = [
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -2, -1, -1,
+    -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, -1,
+    -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+    41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1,
+]
+
+/// Exact port of AOSP Base64.java `Decoder.process(..., finish=true)`.  Invalid
+/// characters (and every byte >= 0x80) are SKIPped; '=' is EQUALS; a malformed
+/// stream yields `.None`.
+pub fn aosp_base64_decode(data: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let state: u8 = 0
+    let value: u32 = 0
+    let i: u64 = 0
+    while i < data.len() {
+        let c = data[i]
+        let d: i16 = if c < 0x80 { DECODE[c.to_u64()].to_i16() } else { -1 }
+        i += 1
+        if state == 0 {
+            if d >= 0 {
+                value = d.to_u32()
+                state = 1
+            } else if d != -1 {
+                return .None
+            }
+        } else if state == 1 {
+            if d >= 0 {
+                value = (value << 6) | d.to_u32()
+                state = 2
+            } else if d != -1 {
+                return .None
+            }
+        } else if state == 2 {
+            if d >= 0 {
+                value = (value << 6) | d.to_u32()
+                state = 3
+            } else if d == -2 {
+                out.push((value >> 4).to_u8())
+                state = 4
+            } else if d != -1 {
+                return .None
+            }
+        } else if state == 3 {
+            if d >= 0 {
+                value = (value << 6) | d.to_u32()
+                out.push(((value >> 16) & 0xFF).to_u8())
+                out.push(((value >> 8) & 0xFF).to_u8())
+                out.push((value & 0xFF).to_u8())
+                state = 0
+            } else if d == -2 {
+                out.push((value >> 10).to_u8())
+                out.push((value >> 2).to_u8())
+                state = 5
+            } else if d != -1 {
+                return .None
+            }
+        } else if state == 4 {
+            if d == -2 {
+                state = 5
+            } else if d != -1 {
+                return .None
+            }
+        } else {
+            if d != -1 { return .None }
+        }
+    }
+    if state == 1 || state == 4 { return .None }
+    if state == 2 {
+        out.push((value >> 4).to_u8())
+    } else if state == 3 {
+        out.push((value >> 10).to_u8())
+        out.push((value >> 2).to_u8())
+    }
+    .Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// minimal ASN.1 / DER
+// ---------------------------------------------------------------------------
+
+/// Parse one TLV.  Returns (tag, value_start, value_len).  Lengths use the
+/// definite form with 1..4 length-of-length bytes; the high-tag-number form is
+/// consumed but its value is reported as the first tag byte.
+priv fn tlv(data: [u8], at: u64) -> (u8, u64, u64) fails { Error } {
+    if at >= data.len() { fail Error { code: ERR_ASN1 } }
+    let tag = data[at]
+    let i = at + 1
+    if tag & 0x1F == 0x1F {
+        loop {
+            if i >= data.len() { fail Error { code: ERR_ASN1 } }
+            let b = data[i]
+            i += 1
+            if (b & 0x80) == 0 { break }
+        }
+    }
+    if i >= data.len() { fail Error { code: ERR_ASN1 } }
+    let first = data[i]
+    i += 1
+    let ln = first.to_u64()
+    if first & 0x80 != 0 {
+        let n = (first & 0x7F).to_u64()
+        if n == 0 || n > 4 { fail Error { code: ERR_ASN1 } }
+        if i + n > data.len() { fail Error { code: ERR_ASN1 } }
+        let v: u64 = 0
+        let k: u64 = 0
+        while k < n {
+            v = (v << 8) | data[i + k].to_u64()
+            k += 1
+        }
+        ln = v
+        i += n
+    }
+    if i + ln > data.len() { fail Error { code: ERR_ASN1 } }
+    (tag, i, ln)
+}
+
+/// Children of a constructed value between `start` and `end`.
+priv fn children(data: [u8], start: u64, end: u64) -> Vec<(u8, u64, u64)> fails { Error } {
+    let out: Vec<(u8, u64, u64)> = []
+    let i = start
+    while i < end {
+        let (tag, vs, vl) = tlv(data, i)?
+        out.push((tag, vs, vl))
+        i = vs + vl
+    }
+    out
+}
+
+/// Strip leading zero bytes (an all-zero integer becomes empty).
+priv fn der_int_bytes(v: [u8]) -> Vec<u8> {
+    let start: u64 = 0
+    loop {
+        if start >= v.len() { break }
+        if v[start] != 0 { break }
+        start += 1
+    }
+    v[start..].to_vec()
+}
+
+// ---------------------------------------------------------------------------
+// bignum: little-endian u32 limbs held in u64
+// ---------------------------------------------------------------------------
+
+pub fn limbs_from_be(bytes: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i = bytes.len()
+    while i >= 4 {
+        let limb = (bytes[i - 4].to_u64() << 24) | (bytes[i - 3].to_u64() << 16) | (bytes[i - 2].to_u64() << 8) | bytes[i - 1].to_u64()
+        out.push(limb)
+        i -= 4
+    }
+    if i > 0 {
+        let limb: u64 = 0
+        let k: u64 = 0
+        while k < i {
+            limb = (limb << 8) | bytes[k].to_u64()
+            k += 1
+        }
+        out.push(limb)
+    }
+    out
+}
+
+priv fn strip_len(v: Vec<u64>) -> u64 {
+    let n = v.len()
+    loop {
+        if n == 0 { break }
+        if v[n - 1] != 0 { break }
+        n -= 1
+    }
+    n
+}
+
+/// Schoolbook multiply.  Each limb is < 2^32, so every accumulation fits u64.
+pub fn limbs_mul(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    if a.len() == 0 || b.len() == 0 { return [] }
+    let acc: Vec<u64> = []
+    let total = a.len() + b.len()
+    let t: u64 = 0
+    while t < total {
+        acc.push(0u64)
+        t += 1
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        let carry: u64 = 0
+        let j: u64 = 0
+        while j < b.len() {
+            let cur = acc[i + j] + a[i] * b[j] + carry
+            acc[i + j] = cur & 0xFFFFFFFF
+            carry = cur >> 32
+            j += 1
+        }
+        acc[i + b.len()] = acc[i + b.len()] + carry
+        i += 1
+    }
+    loop {
+        if acc.len() == 0 { break }
+        if acc[acc.len() - 1] != 0 { break }
+        acc.truncate(acc.len() - 1)
+    }
+    acc
+}
+
+pub fn limbs_cmp(a: Vec<u64>, b: Vec<u64>) -> i32 {
+    let al = strip_len(a)
+    let bl = strip_len(b)
+    if al < bl { return -1 }
+    if al > bl { return 1 }
+    let i = al
+    while i > 0 {
+        i -= 1
+        if a[i] < b[i] { return -1 }
+        if a[i] > b[i] { return 1 }
+    }
+    0
+}
+
+// ---------------------------------------------------------------------------
+// PKCS#8 (RFC 5208) / RSAPrivateKey (RFC 8017 A.1.2)
+// ---------------------------------------------------------------------------
+
+pub struct Pkcs8 {
+    pub version: u64
+    pub n: Vec<u8>
+    pub e: Vec<u8>
+    pub d: Vec<u8>
+    pub p: Vec<u8>
+    pub q: Vec<u8>
+    pub n_bits: u64
+    pub consistent: bool
+}
+
+priv fn bit_len(bytes: [u8]) -> u64 {
+    if bytes.len() == 0 { return 0 }
+    let b = bytes[0].to_u64()
+    let extra = if b >= 128 { 8 } else if b >= 64 { 7 } else if b >= 32 { 6 } else if b >= 16 { 5 } else if b >= 8 { 4 } else if b >= 4 { 3 } else if b >= 2 { 2 } else { 1 }
+    (bytes.len() - 1) * 8 + extra
+}
+
+pub fn parse_pkcs8(der: [u8]) -> Pkcs8 fails { Error } {
+    let (tag, vs, vl) = tlv(der, 0)?
+    if tag != 0x30 { fail Error { code: ERR_ASN1 } }
+    let fields = children(der, vs, vs + vl)?
+    if fields.len() < 3 { fail Error { code: ERR_ASN1 } }
+    if fields[0].0 != 0x02 { fail Error { code: ERR_ASN1 } }
+    let ver_bytes = der[fields[0].1..fields[0].1 + fields[0].2]
+    if der_int_bytes(ver_bytes).len() != 0 { fail Error { code: ERR_ASN1 } }
+    let version: u64 = 0
+
+    let rs_start: u64 = 0
+    let found: bool = false
+    let k: u64 = 0
+    while k < fields.len() {
+        if fields[k].0 == 0x04 {
+            rs_start = fields[k].1
+            found = true
+            break
+        }
+        k += 1
+    }
+    if !found { fail Error { code: ERR_ASN1 } }
+    let (rtag, rvs, rvl) = tlv(der, rs_start)?
+    if rtag != 0x30 { fail Error { code: ERR_ASN1 } }
+    let inner = children(der, rvs, rvs + rvl)?
+    let ints: Vec<Vec<u8>> = []
+    let m: u64 = 0
+    while m < inner.len() {
+        if inner[m].0 == 0x02 {
+            ints.push(der[inner[m].1..inner[m].1 + inner[m].2].to_vec())
+        }
+        m += 1
+    }
+    if ints.len() < 9 { fail Error { code: ERR_ASN1 } }
+
+    let n_bytes = der_int_bytes(ints[1].view_of())
+    let e_bytes = der_int_bytes(ints[2].view_of())
+    let d_bytes = der_int_bytes(ints[3].view_of())
+    let p_bytes = der_int_bytes(ints[4].view_of())
+    let q_bytes = der_int_bytes(ints[5].view_of())
+
+    let n_limbs = limbs_from_be(n_bytes.view_of())
+    let pq = limbs_mul(limbs_from_be(p_bytes.view_of()), limbs_from_be(q_bytes.view_of()))
+    let primes_ok = limbs_cmp(pq, n_limbs) == 0
+    let two: Vec<u64> = [2u64]
+    let d_ok = d_bytes.len() != 0 && limbs_cmp(limbs_from_be(d_bytes.view_of()), n_limbs) < 0
+    let e_ok = limbs_cmp(limbs_from_be(e_bytes.view_of()), two) > 0
+
+    Pkcs8 {
+        version: version,
+        n: move n_bytes,
+        e: move e_bytes,
+        d: move d_bytes,
+        p: move p_bytes,
+        q: move q_bytes,
+        n_bits: bit_len(n_bytes.view_of()),
+        consistent: primes_ok && d_ok && e_ok,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// X.509 (RFC 5280)
+// ---------------------------------------------------------------------------
+
+pub struct CertInfo {
+    pub subject_values: Vec<str>
+    pub issuer_values: Vec<str>
+    pub not_before: Option<std.time.Timestamp>
+    pub not_after: Option<std.time.Timestamp>
+    pub modulus: Vec<u8>
+}
+
+/// Howard Hinnant's days_from_civil: days since 1970-01-01 for a proleptic
+/// Gregorian date.
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yy = if m <= 2 { y - 1 } else { y }
+    let era = (if yy >= 0 { yy } else { yy - 399 }) / 400
+    let yoe = yy - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+priv fn dec2(s: str, at: u64) -> Option<i64> {
+    if at + 2 > s.len() { return .None }
+    let a = s.byte(at)
+    let b = s.byte(at + 1)
+    if a < 48 || a > 57 { return .None }
+    if b < 48 || b > 57 { return .None }
+    .Some((a - 48).to_i64() * 10 + (b - 48).to_i64())
+}
+
+priv fn dec4(s: str, at: u64) -> Option<i64> {
+    let .Some(hi) = dec2(s, at) else { return .None }
+    let .Some(lo) = dec2(s, at + 2) else { return .None }
+    .Some(hi * 100 + lo)
+}
+
+/// UTCTime (0x17, "YYMMDDHHMMSSZ") or GeneralizedTime (0x18, "YYYYMMDDHHMMSSZ").
+priv fn parse_time(tag: u8, v: [u8]) -> Option<std.time.Timestamp> {
+    let s = std.text.from_utf8_slice(v) ?? ""
+    let year: i64 = 0
+    let mstart: u64 = 0
+    if tag == 0x17 {
+        if s.len() != 13 { return .None }
+        let .Some(yy) = dec2(s, 0) else { return .None }
+        year = if yy < 50 { 2000 + yy } else { 1900 + yy }
+        mstart = 2
+    } else {
+        if s.len() != 15 { return .None }
+        let .Some(yyyy) = dec4(s, 0) else { return .None }
+        year = yyyy
+        mstart = 4
+    }
+    let .Some(mo) = dec2(s, mstart) else { return .None }
+    let .Some(da) = dec2(s, mstart + 2) else { return .None }
+    let .Some(hh) = dec2(s, mstart + 4) else { return .None }
+    let .Some(mi) = dec2(s, mstart + 6) else { return .None }
+    let .Some(ss) = dec2(s, mstart + 8) else { return .None }
+    let days = days_from_civil(year, mo, da)
+    let secs = hh * 3600 + mi * 60 + ss
+    let ns = days * 86400000000000 + secs * 1000000000
+    .Some(std.time.Timestamp { ns })
+}
+
+priv fn decode_value(vb: [u8]) -> str {
+    let s = try { std.text.from_utf8_slice(vb)? } catch { std.Malformed { .. } => fallback_ascii(vb) }
+    s
+}
+
+priv fn fallback_ascii(vb: [u8]) -> str {
+    let out = std.text.with_capacity(vb.len())
+    for b in vb {
+        if b < 0x80 {
+            out.push_scalar(b.to_u32())
+        } else {
+            out.push_scalar(63u32)
+        }
+    }
+    out
+}
+
+/// Values (in order) of every attribute in an X.501 Name.
+priv fn read_name(der: [u8], vs: u64, vl: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let rdns: Vec<(u8, u64, u64)> = try { children(der, vs, vs + vl)? } catch { Error { .. } => [] }
+    for rdn in rdns {
+        let atvs: Vec<(u8, u64, u64)> = try { children(der, rdn.1, rdn.1 + rdn.2)? } catch { Error { .. } => [] }
+        for atv in atvs {
+            let parts: Vec<(u8, u64, u64)> = try { children(der, atv.1, atv.1 + atv.2)? } catch { Error { .. } => [] }
+            if parts.len() == 2 && parts[0].0 == 0x06 {
+                let vb = der[parts[1].1..parts[1].1 + parts[1].2]
+                out.push(decode_value(vb))
+            }
+        }
+    }
+    out
+}
+
+priv fn is_rsa_oid(b: [u8]) -> bool {
+    if b.len() != 9 { return false }
+    b[0] == 0x2a && b[1] == 0x86 && b[2] == 0x48 && b[3] == 0x86 && b[4] == 0xf7 && b[5] == 0x0d && b[6] == 0x01 && b[7] == 0x01 && b[8] == 0x01
+}
+
+/// Locate the RSA SubjectPublicKeyInfo in TBSCertificate children and return the
+/// stripped modulus (empty when absent).
+priv fn find_spki(der: [u8], tbs: Vec<(u8, u64, u64)>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in tbs {
+        if c.0 != 0x30 { continue }
+        let inner: Vec<(u8, u64, u64)> = try { children(der, c.1, c.1 + c.2)? } catch { Error { .. } => [] }
+        if inner.len() != 2 { continue }
+        if inner[0].0 != 0x30 { continue }
+        if inner[1].0 != 0x03 { continue }
+        let algs: Vec<(u8, u64, u64)> = try { children(der, inner[0].1, inner[0].1 + inner[0].2)? } catch { Error { .. } => [] }
+        if algs.len() == 0 || algs[0].0 != 0x06 { continue }
+        let oidb = der[algs[0].1..algs[0].1 + algs[0].2]
+        if !is_rsa_oid(oidb) { continue }
+        let bits = der[inner[1].1..inner[1].1 + inner[1].2]
+        if bits.len() < 1 { continue }
+        let content = bits[1..]
+        let rt_opt: Option<(u8, u64, u64)> = try { .Some(tlv(content, 0)?) } catch { Error { .. } => .None }
+        if rt_opt is .Some(rt) {
+            if rt.0 != 0x30 { continue }
+            let nums: Vec<(u8, u64, u64)> = try { children(content, rt.1, rt.1 + rt.2)? } catch { Error { .. } => [] }
+            let j: u64 = 0
+            while j < nums.len() {
+                if nums[j].0 == 0x02 {
+                    return der_int_bytes(content[nums[j].1..nums[j].1 + nums[j].2])
+                }
+                j += 1
+            }
+        }
+    }
+    out
+}
+
+pub fn parse_cert(der: [u8]) -> CertInfo fails { Error } {
+    let (tag, vs, vl) = tlv(der, 0)?
+    if tag != 0x30 { fail Error { code: ERR_ASN1 } }
+    let top = children(der, vs, vs + vl)?
+    if top.len() == 0 || top[0].0 != 0x30 { fail Error { code: ERR_ASN1 } }
+    let tbs = children(der, top[0].1, top[0].1 + top[0].2)?
+    let idx: u64 = if tbs.len() > 0 && tbs[0].0 == 0xA0 { 1 } else { 0 }
+
+    let subject_values: Vec<str> = []
+    let issuer_values: Vec<str> = []
+    if tbs.len() > idx + 4 {
+        subject_values = read_name(der, tbs[idx + 4].1, tbs[idx + 4].2)
+    }
+    if tbs.len() > idx + 2 {
+        issuer_values = read_name(der, tbs[idx + 2].1, tbs[idx + 2].2)
+    }
+
+    let not_before: Option<std.time.Timestamp> = .None
+    let not_after: Option<std.time.Timestamp> = .None
+    if tbs.len() > idx + 3 {
+        let validity: Vec<(u8, u64, u64)> = try { children(der, tbs[idx + 3].1, tbs[idx + 3].1 + tbs[idx + 3].2)? } catch { Error { .. } => [] }
+        if validity.len() == 2 {
+            not_before = parse_time(validity[0].0, der[validity[0].1..validity[0].1 + validity[0].2])
+            not_after = parse_time(validity[1].0, der[validity[1].1..validity[1].1 + validity[1].2])
+        }
+    }
+
+    CertInfo {
+        subject_values: move subject_values,
+        issuer_values: move issuer_values,
+        not_before: not_before,
+        not_after: not_after,
+        modulus: find_spki(der, tbs),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PEM
+// ---------------------------------------------------------------------------
+
+priv const B64_ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+priv fn base64_encode(data: [u8]) -> str {
+    let out = std.text.with_capacity((data.len() / 3 + 1) * 4)
+    let i: u64 = 0
+    while i + 3 <= data.len() {
+        let n = (data[i].to_u32() << 16) | (data[i + 1].to_u32() << 8) | data[i + 2].to_u32()
+        out.push_scalar(B64_ALPHABET.byte(((n >> 18) & 0x3F).to_u64()).to_u32())
+        out.push_scalar(B64_ALPHABET.byte(((n >> 12) & 0x3F).to_u64()).to_u32())
+        out.push_scalar(B64_ALPHABET.byte(((n >> 6) & 0x3F).to_u64()).to_u32())
+        out.push_scalar(B64_ALPHABET.byte((n & 0x3F).to_u64()).to_u32())
+        i += 3
+    }
+    let rem = data.len() - i
+    if rem == 1 {
+        let n = data[i].to_u32() << 16
+        out.push_scalar(B64_ALPHABET.byte(((n >> 18) & 0x3F).to_u64()).to_u32())
+        out.push_scalar(B64_ALPHABET.byte(((n >> 12) & 0x3F).to_u64()).to_u32())
+        out.push_scalar(61u32)
+        out.push_scalar(61u32)
+    } else if rem == 2 {
+        let n = (data[i].to_u32() << 16) | (data[i + 1].to_u32() << 8)
+        out.push_scalar(B64_ALPHABET.byte(((n >> 18) & 0x3F).to_u64()).to_u32())
+        out.push_scalar(B64_ALPHABET.byte(((n >> 12) & 0x3F).to_u64()).to_u32())
+        out.push_scalar(B64_ALPHABET.byte(((n >> 6) & 0x3F).to_u64()).to_u32())
+        out.push_scalar(61u32)
+    }
+    out
+}
+
+/// `-----BEGIN label-----\n` + base64 in 76-char lines each followed by `\n`
+/// (including the final short line) + `-----END label-----\n`.
+pub fn pem_encode(der: [u8], label: str) -> Vec<u8> {
+    let b64 = base64_encode(der)
+    let out = std.text.with_capacity(b64.len() + 64)
+    out.push("-----BEGIN ")
+    out.push(label)
+    out.push("-----\n")
+    let i: u64 = 0
+    while i < b64.len() {
+        let end = if i + 76 < b64.len() { i + 76 } else { b64.len() }
+        out.push(b64[i..end])
+        out.push("\n")
+        i = end
+    }
+    out.push("-----END ")
+    out.push(label)
+    out.push("-----\n")
+    std.bytes.of_str(out)
+}
+
+priv fn is_b64_char(b: u8) -> bool {
+    if b >= 65 && b <= 90 { return true }
+    if b >= 97 && b <= 122 { return true }
+    if b >= 48 && b <= 57 { return true }
+    if b == 43 || b == 47 || b == 61 { return true }
+    false
+}
+
+priv fn b64_val(c: u8) -> Option<u8> {
+    if c >= 65 && c <= 90 { return .Some(c - 65) }
+    if c >= 97 && c <= 122 { return .Some(c - 97 + 26) }
+    if c >= 48 && c <= 57 { return .Some(c - 48 + 52) }
+    if c == 43 { return .Some(62) }
+    if c == 47 { return .Some(63) }
+    .None
+}
+
+priv fn strict_b64_decode(data: [u8]) -> Option<Vec<u8>> {
+    let n = data.len()
+    if n % 4 != 0 { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < n {
+        let c0 = data[i]
+        let c1 = data[i + 1]
+        let c2 = data[i + 2]
+        let c3 = data[i + 3]
+        if c0 == 61 || c1 == 61 { return .None }
+        let .Some(v0) = b64_val(c0) else { return .None }
+        let .Some(v1) = b64_val(c1) else { return .None }
+        let last = i + 4 == n
+        if c2 == 61 {
+            if !last { return .None }
+            if c3 != 61 { return .None }
+            out.push((v0 << 2) | (v1 >> 4))
+            i += 4
+            continue
+        }
+        let .Some(v2) = b64_val(c2) else { return .None }
+        if c3 == 61 {
+            if !last { return .None }
+            out.push((v0 << 2) | (v1 >> 4))
+            out.push(((v1 & 0x0F) << 4) | (v2 >> 2))
+            i += 4
+            continue
+        }
+        let .Some(v3) = b64_val(c3) else { return .None }
+        out.push((v0 << 2) | (v1 >> 4))
+        out.push(((v1 & 0x0F) << 4) | (v2 >> 2))
+        out.push(((v2 & 0x03) << 6) | v3)
+        i += 4
+    }
+    .Some(out)
+}
+
+/// Decode a PEM blob: drop the `-----` header/footer lines, keep only base64
+/// alphabet bytes, pad to a multiple of 4, then decode strictly.  `.None` on
+/// any anomaly.
+pub fn pem_decode(pem: [u8]) -> Option<Vec<u8>> {
+    let text = try { std.text.from_utf8_slice(pem)? } catch { std.Malformed { .. } => return .None }
+    let kept: Vec<u8> = []
+    for line in text.split("\n") {
+        let t = std.text.trim(line)
+        if t.is_empty() { continue }
+        if std.text.starts_with(t, "-----") { continue }
+        let k: u64 = 0
+        while k < t.len() {
+            let b = t.byte(k)
+            if is_b64_char(b) { kept.push(b) }
+            k += 1
+        }
+    }
+    let rem = kept.len() % 4
+    if rem != 0 {
+        let pad = 4 - rem
+        let k: u64 = 0
+        while k < pad {
+            kept.push(61u8)
+            k += 1
+        }
+    }
+    strict_b64_decode(kept.view_of())
+}
+
+// ---------------------------------------------------------------------------
+// bundle loading
+// ---------------------------------------------------------------------------
+
+priv fn basename(path: str) -> str {
+    let r: Option<u64> = try { .Some(std.text.rfind(path, "/")?) } catch { std.NotFound { .. } => .None }
+    if r is .Some(i) {
+        return path[i + 1..].clone()
+    }
+    path.clone()
+}
+
+priv fn ends_with_ci(s: str, suffix: str) -> bool {
+    std.text.ends_with(std.text.ascii_lower_str(s), std.text.ascii_lower_str(suffix))
+}
+
+priv fn is_dex_name(name: str) -> bool {
+    let base = basename(name)
+    if base == "classes.dex" { return true }
+    if !std.text.starts_with(base, "classes") { return false }
+    if !std.text.ends_with(base, ".dex") { return false }
+    if base.len() < 11 { return false }
+    let mid = base[7..base.len() - 4]
+    if mid.len() == 0 { return false }
+    let i: u64 = 0
+    while i < mid.len() {
+        let c = mid.byte(i)
+        if c < 48 || c > 57 { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn iends_with_archive(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    if std.text.ends_with(low, ".apk") { return true }
+    if std.text.ends_with(low, ".apks") { return true }
+    if std.text.ends_with(low, ".apkm") { return true }
+    if std.text.ends_with(low, ".xapk") { return true }
+    if std.text.ends_with(low, ".zip") { return true }
+    if std.text.ends_with(low, ".jar") { return true }
+    false
+}
+
+priv fn is_dex_magic(b: [u8]) -> bool {
+    if b.len() < 4 { return false }
+    if b[0] == 0x64 && b[1] == 0x65 && b[2] == 0x78 && b[3] == 0x0a { return true }
+    if b[0] == 0x63 && b[1] == 0x64 && b[2] == 0x65 && b[3] == 0x78 { return true }
+    false
+}
+
+priv fn scan_zip(data: [u8], prefix: str, depth: u64) -> Vec<(str, Vec<u8>)> {
+    let out: Vec<(str, Vec<u8>)> = []
+    let o = zip.Options.default()
+    o.max_entry_bytes = 268435456
+    o.max_inflate_bytes = 268435456
+    o.max_inflated_bytes = 1073741824
+    // A bundle that is not a zip is silently skipped, exactly like the reference.
+    let a = zip.Archive.from_bytes_with(data, o) ?? zip.Archive.new()
+    let entries = zip.Archive.entries(a)
+    let i: u64 = 0
+    while i < entries.len() {
+        let name = entries[i].path.clone()
+        if is_dex_name(name) {
+            let b = zip.Archive.bytes(a, name, o) ?? []
+            if is_dex_magic(b.view_of()) {
+                let label = if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
+                out.push((label, move b))
+            }
+        } else if iends_with_archive(name) && depth > 0 {
+            let b = zip.Archive.bytes(a, name, o) ?? []
+            let child_prefix = if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
+            let sub = scan_zip(b.view_of(), child_prefix, depth - 1)
+            let k: u64 = 0
+            while k < sub.len() {
+                out.push(sub[k].clone())
+                k += 1
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Every classes*.dex reachable from `path` (a file or directory), as
+/// (label, bytes).
+pub fn load_dex_blobs(path: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { Error } {
+    let is_dir = try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+    if is_dir {
+        let entries = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => fail Error { code: ERR_IO } }
+        let names: Vec<str> = []
+        let ei: u64 = 0
+        while ei < entries.len() {
+            names.push(entries[ei].name.clone())
+            ei += 1
+        }
+        names.sort()
+        let out: Vec<(str, Vec<u8>)> = []
+        let ni: u64 = 0
+        while ni < names.len() {
+            let child = load_dex_blobs(std.path.join(path, names[ni].clone()))?
+            let ci: u64 = 0
+            while ci < child.len() {
+                out.push(child[ci].clone())
+                ci += 1
+            }
+            ni += 1
+        }
+        return out
+    }
+    if ends_with_ci(path, ".dex") {
+        let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail Error { code: ERR_IO } }
+        return [(basename(path), bytes)]
+    }
+    let data = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail Error { code: ERR_IO } }
+    scan_zip(data.view_of(), "", 3)
+}
+
+// ---------------------------------------------------------------------------
+// extraction driver
+// ---------------------------------------------------------------------------
+
+priv fn padding_ok(plain: [u8], pad: u64) -> bool {
+    if pad == 0 || pad > plain.len() { return false }
+    let start = plain.len() - pad
+    let pb = pad.to_u8()
+    let i = start
+    while i < plain.len() {
+        if plain[i] != pb { return false }
+        i += 1
+    }
+    true
+}
+
+/// Try both certificate orders.  Returns (PKCS#8 DER, info, order) on success.
+pub fn try_extract(cand: Candidate, cert_a: [u8], cert_b: [u8]) -> Option<(Vec<u8>, Pkcs8, u8)> {
+    let order: u8 = 0
+    while order < 2 {
+        let first: [u8] = if order == 0 { cert_a } else { cert_b }
+        let second: [u8] = if order == 0 { cert_b } else { cert_a }
+        let (key, iv) = derive_key_material(cand.salt.view_of(), first, second)
+        if cand.enc.len() >= 32 {
+            let enc = cand.enc.view_of()
+            let n = enc.len()
+            let last = enc[n - 16..n].to_vec()
+            let prev = enc[n - 32..n - 16].to_vec()
+            let k_opt: Option<linux_auto.aes.Key> = try { .Some(linux_auto.aes.Key.new(key.view_of())?) } catch { linux_auto.aes.Error { .. } => .None }
+            if k_opt is .Some(k) {
+                let dec_last = linux_auto.aes.Key.decrypt_block(k, last.view_of())
+                let pad = dec_last[15] ^ prev[15]
+                if pad >= 1 && pad <= 16 {
+                    let plain_opt: Option<Vec<u8>> = try { .Some(linux_auto.aes.cbc_decrypt(key.view_of(), iv.view_of(), enc)?) } catch { linux_auto.aes.Error { .. } => .None }
+                    if plain_opt is .Some(plainv) {
+                        if padding_ok(plainv.view_of(), pad.to_u64()) {
+                            let cut = plainv.len() - pad.to_u64()
+                            let stripped = plainv[0..cut]
+                            if stripped.len() >= 55 {
+                                let mid = stripped[28..stripped.len() - 26]
+                                let der_opt = aosp_base64_decode(mid)
+                                if der_opt is .Some(der) {
+                                    let p8_opt: Option<Pkcs8> = try { .Some(parse_pkcs8(der.view_of())?) } catch { Error { .. } => .None }
+                                    if p8_opt is .Some(info) {
+                                        if info.consistent {
+                                            return .Some((der, info, order))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        order += 1
+    }
+    .None
+}
+
+pub struct Extraction {
+    pub key_pem: Vec<u8>
+    pub cert_pem: Vec<u8>
+    pub ca_pem: Vec<u8>
+    pub salt: Vec<u8>
+    pub enc: Vec<u8>
+    pub key_bits: u64
+    pub modulus_matches: bool
+    pub not_before: Option<std.time.Timestamp>
+    pub not_after: Option<std.time.Timestamp>
+    pub dex: str
+    pub salt_off: u64
+    pub enc_off: u64
+}
+
+priv struct CertBlob {
+    dex: str
+    off: u64
+    pem: Vec<u8>
+    der: Vec<u8>
+    der_ok: bool
+    subject: str
+    is_gal: bool
+}
+
+priv fn cert_subject_text(der: [u8]) -> str {
+    let info_opt: Option<CertInfo> = try { .Some(parse_cert(der)?) } catch { Error { .. } => .None }
+    if info_opt is .Some(info) {
+        return std.text.join(info.subject_values, " ")
+    }
+    ""
+}
+
+priv fn pair_seen(pairs: Vec<Candidate>, salt: [u8], enc: [u8]) -> bool {
+    let i: u64 = 0
+    while i < pairs.len() {
+        if bytes_eq(pairs[i].salt.view_of(), salt) && bytes_eq(pairs[i].enc.view_of(), enc) { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn tried_seen(tried: Vec<(Vec<u8>, Vec<u8>)>, salt: [u8], enc: [u8]) -> bool {
+    let i: u64 = 0
+    while i < tried.len() {
+        if bytes_eq(tried[i].0.view_of(), salt) && bytes_eq(tried[i].1.view_of(), enc) { return true }
+        i += 1
+    }
+    false
+}
+
+/// Try one (salt, ciphertext) pair against every CarService-looking certificate.
+/// Returns (der, info, order, car_index).
+priv fn attempt(cars: Vec<CertBlob>, cand: Candidate, gal_pem: [u8]) -> Option<(Vec<u8>, Pkcs8, u8, u64)> {
+    let i: u64 = 0
+    while i < cars.len() {
+        let r = try_extract(cand, cars[i].pem.view_of(), gal_pem)
+        if r is .Some(t) {
+            return .Some((t.0, t.1, t.2, i))
+        }
+        i += 1
+    }
+    .None
+}
+
+/// PURE driver: scan `blobs` for the certificates and the key blob, derive,
+/// decrypt and validate.  Returns diagnostic lines and the extraction.
+pub fn extract_blobs(blobs: Vec<(str, Vec<u8>)>, verbose: bool, today_days: Option<i64>) -> (Vec<str>, Option<Extraction>) {
+    let lines: Vec<str> = []
+
+    // ---- certificates --------------------------------------------------------
+    let certs: Vec<CertBlob> = []
+    let bi: u64 = 0
+    while bi < blobs.len() {
+        let label = blobs[bi].0.clone()
+        let found = find_cert_strings(blobs[bi].1.view_of())
+        let fi: u64 = 0
+        while fi < found.len() {
+            let off = found[fi].0
+            let pem = found[fi].1.clone()
+            let der_opt = pem_decode(pem.view_of())
+            let der: Vec<u8> = if der_opt is .Some(dd) { dd } else { [] }
+            let der_ok = der.len() > 0
+            let subject = if der_ok { cert_subject_text(der.view_of()) } else { "" }
+            let is_gal = std.text.contains(subject, "Google Automotive Link")
+            if verbose {
+                lines.push("  cert in $label @$off $subject (${pem.len()} bytes PEM)")
+            }
+            certs.push(CertBlob {
+                dex: label.clone(),
+                off: off,
+                pem: move pem,
+                der: move der,
+                der_ok: der_ok,
+                subject: move subject,
+                is_gal: is_gal,
+            })
+            fi += 1
+        }
+        bi += 1
+    }
+
+    let cars: Vec<CertBlob> = []
+    let gal_pem: Vec<u8> = []
+    let gal_count: u64 = 0
+    let car_count: u64 = 0
+    let ci: u64 = 0
+    while ci < certs.len() {
+        let is_gal = certs[ci].is_gal
+        let is_car_service = std.text.contains(certs[ci].subject, "CarService")
+        if is_gal && !is_car_service {
+            gal_count += 1
+            if gal_pem.len() == 0 { gal_pem = certs[ci].pem.clone() }
+        } else if !is_gal {
+            car_count += 1
+            cars.push(CertBlob {
+                dex: certs[ci].dex.clone(),
+                off: certs[ci].off,
+                pem: certs[ci].pem.clone(),
+                der: certs[ci].der.clone(),
+                der_ok: certs[ci].der_ok,
+                subject: certs[ci].subject.clone(),
+                is_gal: false,
+            })
+        }
+        ci += 1
+    }
+    if gal_pem.len() == 0 { gal_pem = std.bytes.of_str(GAL_CA_PEM_TEXT) }
+
+    lines.push("Found ${certs.len()} embedded certificate(s): $car_count car-service-like, $gal_count GAL-CA-like")
+    if car_count == 0 {
+        lines.push("error: no CarService-looking certificate found - is this an Android Auto APK?")
+        return (lines, .None)
+    }
+
+    // ---- byte-array payloads (salt + AES blob) -------------------------------
+    let all_salts: Vec<(str, u64, u64, Vec<u8>)> = []
+    let all_ciphers: Vec<(str, u64, u64, Vec<u8>)> = []
+    let pairs: Vec<Candidate> = []
+    let bj: u64 = 0
+    while bj < blobs.len() {
+        let label = blobs[bj].0.clone()
+        let arrays = find_byte_arrays(blobs[bj].1.view_of())
+        let (pr, salts, ciphers) = find_candidates(label, arrays)
+        if verbose {
+            lines.push("  $label: ${arrays.len()} array payload(s), ${salts.len()} salt-like, ${ciphers.len()} blob-like, ${pr.len()} adjacent pair(s)")
+        }
+        let pi: u64 = 0
+        while pi < pr.len() {
+            if !pair_seen(pairs, pr[pi].salt.view_of(), pr[pi].enc.view_of()) {
+                pairs.push(pr[pi].clone())
+            }
+            pi += 1
+        }
+        let si: u64 = 0
+        while si < salts.len() {
+            all_salts.push((label.clone(), salts[si].0, salts[si].1, salts[si].2.clone()))
+            si += 1
+        }
+        let cj: u64 = 0
+        while cj < ciphers.len() {
+            all_ciphers.push((label.clone(), ciphers[cj].0, ciphers[cj].1, ciphers[cj].2.clone()))
+            cj += 1
+        }
+        bj += 1
+    }
+
+    // ---- adjacency heuristic first, then brute force -------------------------
+    let result: Option<(Vec<u8>, Pkcs8, u8, u64)> = .None
+    let used_salt: Vec<u8> = []
+    let used_enc: Vec<u8> = []
+    let used_dex: str = ""
+    let used_salt_off: u64 = 0
+    let used_enc_off: u64 = 0
+    let found = false
+
+    let pi2: u64 = 0
+    while pi2 < pairs.len() {
+        let r = attempt(cars, pairs[pi2], gal_pem.view_of())
+        if r is .Some(t) {
+            result = .Some(t)
+            used_salt = pairs[pi2].salt.clone()
+            used_enc = pairs[pi2].enc.clone()
+            used_dex = pairs[pi2].dex.clone()
+            used_salt_off = pairs[pi2].salt_off
+            used_enc_off = pairs[pi2].enc_off
+            found = true
+            break
+        }
+        pi2 += 1
+    }
+
+    if !found {
+        lines.push("Brute forcing ${all_salts.len()} salt(s) x ${all_ciphers.len()} blob(s)...")
+        let tried: Vec<(Vec<u8>, Vec<u8>)> = []
+        let ai: u64 = 0
+        loop {
+            if found { break }
+            if ai >= all_salts.len() { break }
+            let lbl = all_salts[ai].0.clone()
+            let soff = all_salts[ai].1
+            let sdata = all_salts[ai].3.clone()
+            let aj: u64 = 0
+            loop {
+                if found { break }
+                if aj >= all_ciphers.len() { break }
+                let coff = all_ciphers[aj].1
+                let cdata = all_ciphers[aj].3.clone()
+                if !tried_seen(tried, sdata.view_of(), cdata.view_of()) {
+                    tried.push((sdata.clone(), cdata.clone()))
+                    let guess = Candidate {
+                        dex: lbl.clone(),
+                        salt_off: soff,
+                        enc_off: coff,
+                        salt: sdata.clone(),
+                        enc: cdata.clone(),
+                    }
+                    let r = attempt(cars, guess, gal_pem.view_of())
+                    if r is .Some(t) {
+                        result = .Some(t)
+                        used_salt = sdata.clone()
+                        used_enc = cdata.clone()
+                        used_dex = lbl.clone()
+                        used_salt_off = soff
+                        used_enc_off = coff
+                        found = true
+                    }
+                }
+                aj += 1
+            }
+            ai += 1
+        }
+    }
+
+    if !found {
+        lines.push("FAILED: no valid key derived.")
+        lines.push("Either this file holds no key blob")
+        lines.push("(e.g. a split/secondary dex) or the layout changed in this build.")
+        return (lines, .None)
+    }
+
+    let .Some(rr) = result else { return (lines, .None) }
+    let der = rr.0
+    let info = rr.1
+    let car_idx = rr.3
+    let key_pem = pem_encode(der.view_of(), "PRIVATE KEY")
+    lines.push("Key blob used: salt@$used_salt_off(${used_salt.len()}B)+enc@$used_enc_off(${used_enc.len()}B) in $used_dex")
+
+    // ---- verify key <-> certificate ------------------------------------------
+    let cert_pem: Vec<u8> = []
+    let not_before: Option<std.time.Timestamp> = .None
+    let not_after: Option<std.time.Timestamp> = .None
+    let modulus_matches = false
+    let car = cars[car_idx]
+    if car.der_ok {
+        let ci_opt: Option<CertInfo> = try { .Some(parse_cert(car.der.view_of())?) } catch { Error { .. } => .None }
+        if ci_opt is .Some(certinfo) {
+            cert_pem = pem_encode(car.der.view_of(), "CERTIFICATE")
+            let subj = std.text.join(certinfo.subject_values, " ")
+            let iss = std.text.join(certinfo.issuer_values, " ")
+            lines.push("CarService certificate: subject=[$subj] issuer=[$iss]")
+            if certinfo.not_before is .Some(nb) {
+                lines.push("  notBefore = ${std.time.utc(nb)}+00:00")
+            }
+            if certinfo.not_after is .Some(na) {
+                lines.push("  notAfter = ${std.time.utc(na)}+00:00")
+            }
+            not_before = certinfo.not_before
+            not_after = certinfo.not_after
+            modulus_matches = bytes_eq(certinfo.modulus.view_of(), info.n.view_of())
+        }
+    }
+
+    lines.push("")
+    lines.push("RSA private key recovered: ${info.n_bits} bits (PKCS#8, ${der.len()} bytes DER)")
+    lines.push("  RSA primes consistent (n == p*q): ${info.consistent}")
+    lines.push("  modulus matches CarService cert: $modulus_matches")
+    if not_after is .Some(na) {
+        if today_days is .Some(d) {
+            let na_days = na.ns / 86400000000000
+            let diff = na_days - d
+            let sign = if diff >= 0 { "+" } else { "" }
+            let date = std.time.civil_from_days(na_days)
+            lines.push("  cert validity ends $date ($sign$diff days) - head units do not enforce expiry")
+        }
+    }
+    lines.push("")
+
+    let ex = Extraction {
+        key_pem: move key_pem,
+        cert_pem: move cert_pem,
+        ca_pem: move gal_pem,
+        salt: move used_salt,
+        enc: move used_enc,
+        key_bits: info.n_bits,
+        modulus_matches: modulus_matches,
+        not_before: not_before,
+        not_after: not_after,
+        dex: move used_dex,
+        salt_off: used_salt_off,
+        enc_off: used_enc_off,
+    }
+    (lines, .Some(ex))
+}
+
+/// Load and extract from a path (file or directory).  Never fails.
+pub fn extract_from_file(path: str, verbose: bool, today_days: Option<i64>) -> (Vec<str>, Option<Extraction>) needs { std.sys.Fs } {
+    let lines: Vec<str> = []
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        lines.push("error: no such file: $path")
+        return (lines, .None)
+    }
+    let blobs_opt: Option<Vec<(str, Vec<u8>)>> = try { .Some(load_dex_blobs(path)?) } catch { Error { .. } => .None }
+    if blobs_opt is .None {
+        lines.push("error: cannot read $path")
+        return (lines, .None)
+    }
+    let .Some(blobs) = blobs_opt else { return (lines, .None) }
+    if blobs.len() == 0 {
+        lines.push("error: no classes*.dex found in $path")
+        return (lines, .None)
+    }
+    let (sub_lines, ex) = extract_blobs(blobs, verbose, today_days)
+    for l in sub_lines {
+        lines.push(l.clone())
+    }
+    (lines, ex)
+}
+
+// ---------------------------------------------------------------------------
+// self test
+// ---------------------------------------------------------------------------
+
+priv fn hex_digit(c: u8) -> u8 {
+    if c >= 48 && c <= 57 {
+        c - 48
+    } else if c >= 97 && c <= 102 {
+        c - 87
+    } else {
+        c - 55
+    }
+}
+
+priv fn hex_bytes(s: str) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(s.len() / 2)
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push((hex_digit(s.byte(i)) << 4) | hex_digit(s.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+priv fn seq_bytes(n: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n {
+        out.push(i.to_u8())
+        i += 1
+    }
+    out
+}
+
+priv fn pattern_bytes(n: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n {
+        out.push(((i * 7) % 256).to_u8())
+        i += 1
+    }
+    out
+}
+
+priv const SELFTEST_SALT_HEX: str = "000102030405060708090a0b0c0d0e0f"
+priv const SELFTEST_KDF_KEY_HEX: str = "5334670543b0a75ecde04370bc302ed23b9cca654110c3fe7a56f75cb594508f"
+priv const SELFTEST_KDF_IV_HEX: str = "649f6bbe09323ac11d7c5ebb7568e23d"
+priv const SELFTEST_KDF_CAR_PEM: str = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUX7fixturecarservicecertAAAAAA=\n-----END CERTIFICATE-----\n"
+priv const CBC256_KA_HEX: str = "e06800f57a2c335693dab40a037696f9e6b291582e735bfdfe27ec0cc36eb05c0bc18a9fb511500ef6f53694761810d9490f980a703aa1b0a94d6b62d123f5db8c8bc789c2b2a673252c7d3cade3952980032266c8989bc78a29ff2f8fa734679442435da0709ee5c4a60540bb1a8c73"
+
+pub fn self_test() -> (bool, Vec<str>) {
+    let lines: Vec<str> = []
+    let ok = true
+
+    // AES block vectors (FIPS-197) and decrypt-back, all three key sizes.
+    let pt = hex_bytes("00112233445566778899aabbccddeeff")
+    let vecs: [str; 3] = [
+        "000102030405060708090a0b0c0d0e0f69c4e0d86a7b0430d8cdb78070b4c55a",
+        "000102030405060708090a0b0c0d0e0f1011121314151617dda97ca4864cdfe06eaf70a0ec0d7191",
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f8ea2b7ca516745bfeafc49904b496089",
+    ]
+    let bits: [u64; 3] = [128, 192, 256]
+    let vi: u64 = 0
+    while vi < 3 {
+        let all = hex_bytes(vecs[vi])
+        let key_len = bits[vi] / 8
+        let key = all[0..key_len].to_vec()
+        let want = all[key_len..].to_vec()
+        let k_opt: Option<linux_auto.aes.Key> = try { .Some(linux_auto.aes.Key.new(key.view_of())?) } catch { linux_auto.aes.Error { .. } => .None }
+        if k_opt is .Some(k) {
+            let enc_ok = linux_auto.aes.Key.encrypt_block(k, pt.view_of()) == want
+            let dec_ok = linux_auto.aes.Key.decrypt_block(k, want.view_of()) == pt
+            ok = ok && enc_ok && dec_ok
+            if enc_ok && dec_ok {
+                lines.push("  AES-${bits[vi]} encrypt+decrypt vector: ok")
+            } else {
+                lines.push("  AES-${bits[vi]} vector: FAILED")
+            }
+        } else {
+            ok = false
+            lines.push("  AES-${bits[vi]} vector: FAILED (key setup)")
+        }
+        vi += 1
+    }
+
+    // AES-256-CBC known answer + roundtrip.
+    let ckey = seq_bytes(32)
+    let civ = seq_bytes(16)
+    let cdata = pattern_bytes(112)
+    let cbc_opt: Option<Vec<u8>> = try { .Some(linux_auto.aes.cbc_encrypt(ckey.view_of(), civ.view_of(), cdata.view_of())?) } catch { linux_auto.aes.Error { .. } => .None }
+    if cbc_opt is .Some(enc) {
+        let ka_ok = enc == hex_bytes(CBC256_KA_HEX)
+        let rt_opt: Option<Vec<u8>> = try { .Some(linux_auto.aes.cbc_decrypt(ckey.view_of(), civ.view_of(), enc.view_of())?) } catch { linux_auto.aes.Error { .. } => .None }
+        let rt_ok = if rt_opt is .Some(dd) { dd == cdata } else { false }
+        ok = ok && ka_ok && rt_ok
+        if ka_ok && rt_ok {
+            lines.push("  AES-256-CBC known answer + roundtrip: ok")
+        } else {
+            lines.push("  AES-256-CBC known answer + roundtrip: FAILED")
+        }
+    } else {
+        ok = false
+        lines.push("  AES-256-CBC known answer + roundtrip: FAILED (setup)")
+    }
+
+    // AOSP base64 skip-filtering decoder.
+    let b64_good = aosp_base64_decode(std.bytes.of_str("SGVsbG8=").view_of())
+    let good_ok = if b64_good is .Some(v) { v == hex_bytes("48656c6c6f") } else { false }
+    let b64_skip = aosp_base64_decode(std.bytes.of_str("S GVs\nbG8=!").view_of())
+    let skip_ok = if b64_skip is .Some(v) { v == hex_bytes("48656c6c6f") } else { false }
+    let bad_ok = aosp_base64_decode(std.bytes.of_str("A").view_of()) is .None
+    ok = ok && good_ok && skip_ok && bad_ok
+    if good_ok && skip_ok && bad_ok {
+        lines.push("  AOSP base64 decoder: ok")
+    } else {
+        lines.push("  AOSP base64 decoder: FAILED")
+    }
+
+    // KDF known answer.
+    let salt = hex_bytes(SELFTEST_SALT_HEX)
+    let (k, iv) = derive_key_material(salt.view_of(), std.bytes.of_str(SELFTEST_KDF_CAR_PEM).view_of(), std.bytes.of_str(GAL_CA_PEM_TEXT).view_of())
+    let kdf_ok = k == hex_bytes(SELFTEST_KDF_KEY_HEX) && iv == hex_bytes(SELFTEST_KDF_IV_HEX)
+    ok = ok && kdf_ok
+    if kdf_ok {
+        lines.push("  KDF known answer: ok")
+    } else {
+        lines.push("  KDF known answer: FAILED")
+    }
+
+    // bignum multiplication.
+    let prod = limbs_mul(limbs_from_be(hex_bytes("d2e6b438")), limbs_from_be(hex_bytes("f2a74de4")))
+    let want_prod: Vec<u64> = [0xba3559e0u64, 0xc7e7eb07u64]
+    let mul_ok = prod == want_prod
+    ok = ok && mul_ok
+    if mul_ok {
+        lines.push("  limb multiplication: ok")
+    } else {
+        lines.push("  limb multiplication: FAILED")
+    }
+
+    // GAL CA certificate parsing.
+    let gal_der_opt = pem_decode(std.bytes.of_str(GAL_CA_PEM_TEXT).view_of())
+    let gal_ok = false
+    if gal_der_opt is .Some(gal_der) {
+        let ci_opt: Option<CertInfo> = try { .Some(parse_cert(gal_der.view_of())?) } catch { Error { .. } => .None }
+        if ci_opt is .Some(info) {
+            let subj = std.text.join(info.subject_values, " ")
+            let subj_ok = std.text.contains(subj, "Google Automotive Link")
+            let dates_ok = info.not_before is .Some(nb) && info.not_after is .Some(na) && nb.ns == 1402079299000000000 && na.ns == 2348764099000000000
+            let mod_ok = info.modulus.len() > 0
+            gal_ok = subj_ok && dates_ok && mod_ok
+        }
+    }
+    ok = ok && gal_ok
+    if gal_ok {
+        lines.push("  GAL CA certificate parse: ok")
+    } else {
+        lines.push("  GAL CA certificate parse: FAILED")
+    }
+
+    lines.push(if ok { "self-test: ok" } else { "self-test: FAILED" })
+    (ok, lines)
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+priv fn write_file(path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Stdio } {
+    let wrote = try { std.sys.Fs.write(path, bytes.to_vec())?; true } catch { std.sys.IoError { .. } => false }
+    if wrote {
+        std.sys.Stdio.eprintln("  wrote $path (${bytes.len()} bytes)")
+    } else {
+        std.sys.Stdio.eprintln("  error: cannot write $path")
+    }
+}
+
+/// `args` is the full argv, `args[0] == "extract-key"`.
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let out_dir = "."
+    let key_name = "carservice_key.pem"
+    let cert_name = "carservice_cert.pem"
+    let ca_name = "gal_ca.pem"
+    let dump_bins = false
+    let to_stdout = false
+    let want_self_test = false
+    let verbose = false
+    let input = ""
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "-o" || a == "--out-dir" {
+            if i + 1 < args.len() {
+                out_dir = args[i + 1].clone()
+                i += 1
+            }
+        } else if a == "--key-name" {
+            if i + 1 < args.len() {
+                key_name = args[i + 1].clone()
+                i += 1
+            }
+        } else if a == "--cert-name" {
+            if i + 1 < args.len() {
+                cert_name = args[i + 1].clone()
+                i += 1
+            }
+        } else if a == "--ca-name" {
+            if i + 1 < args.len() {
+                ca_name = args[i + 1].clone()
+                i += 1
+            }
+        } else if a == "--dump-bins" {
+            dump_bins = true
+        } else if a == "--stdout" {
+            to_stdout = true
+        } else if a == "--self-test" {
+            want_self_test = true
+        } else if a == "-v" || a == "--verbose" {
+            verbose = true
+        } else if !std.text.starts_with(a, "-") {
+            if input.is_empty() { input = a.clone() }
+        }
+        i += 1
+    }
+
+    if want_self_test {
+        let (st_ok, st_lines) = self_test()
+        for l in st_lines {
+            std.sys.Stdio.eprintln(l)
+        }
+        return if st_ok { 0 } else { 1 }
+    }
+
+    if input.is_empty() {
+        std.sys.Stdio.eprintln("usage: linux-auto extract-key FILE [-o DIR] [--stdout] [--dump-bins] [--self-test] [-v]")
+        return 2
+    }
+
+    let exists = try { std.sys.Fs.exists(input)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        std.sys.Stdio.eprintln("error: no such file: $input")
+        return 2
+    }
+
+    let days = std.sys.Clock.wall().ns / 86400000000000
+    let (lines, ex) = extract_from_file(input, verbose, .Some(days))
+    for l in lines {
+        std.sys.Stdio.eprintln(l)
+    }
+    let .Some(e) = ex else { return 1 }
+
+    let made = try { std.sys.Fs.make_dir_all(out_dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !made {
+        std.sys.Stdio.eprintln("error: cannot create output directory: $out_dir")
+        return 2
+    }
+    write_file(std.path.join(out_dir, key_name), e.key_pem.view_of())
+    if e.cert_pem.len() > 0 {
+        write_file(std.path.join(out_dir, cert_name), e.cert_pem.view_of())
+    }
+    write_file(std.path.join(out_dir, ca_name), e.ca_pem.view_of())
+    if dump_bins {
+        write_file(std.path.join(out_dir, "salt.bin"), e.salt.view_of())
+        write_file(std.path.join(out_dir, "enckey.bin"), e.enc.view_of())
+    }
+    if to_stdout {
+        std.sys.Stdio.write_out(e.key_pem.view_of()) ?? ()
+    }
+    0
+}

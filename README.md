@@ -107,6 +107,22 @@ linux-auto listen --cert phone-cert.pem --key phone-key.pem [--ca ca-bundle.pem]
 
 `--allow-expired-cert` is also accepted on session commands. If a head unit refuses the phone certificate (`bad_certificate`, `unknown_ca`, or AAP `AUTH_COMPLETE` status `-3`) or the system clock disagrees with the certificate (`certificate_expired` / `not_yet_valid`), the session prints a hint pointing at `linux-auto cert status` and `linux-auto cert import`.
 
+## AA key extraction
+
+Most factory head units accept only a phone whose certificate comes from Google. That certificate and its RSA private key are embedded in the Android Auto APK, obfuscated behind a custom KDF and AES-256-CBC. `extract-key` recovers them from an APK, APKM, APKS, XAPK, or a raw `classes*.dex`, entirely offline:
+
+```sh
+./linux-auto extract-key com.google.android.projection.gearhead_*.apkm -o keys/
+./linux-auto extract-key base.apk --stdout > carservice_key.pem
+./linux-auto extract-key --self-test
+```
+
+It scans each DEX for the embedded CarService and Google Automotive Link PEMs and for the salt and AES-256-CBC blob, re-derives the app's KDF (the certificate PEMs plus seven self-mixing rounds), decrypts, and validates the PKCS#8 RSA key (`n == p*q`) against the CarService certificate before writing anything. It writes `carservice_key.pem`, `carservice_cert.pem`, and `gal_ca.pem`.
+
+Options: `-o`/`--out-dir DIR` (default `.`), `--key-name`, `--cert-name`, `--ca-name`, `--dump-bins` (also write `salt.bin` and `enckey.bin`), `--stdout` (print the key PEM on stdout), `--self-test`, and `-v`/`--verbose`. Diagnostics go to stderr; with `--stdout` only the key PEM reaches stdout.
+
+This is the same flow as AARE's `extract_key.py`; see the AARE wiki page "AA key extraction". The Google certificate expires, and head units refuse it after that date. Install the recovered identity in the runtime store with `cert import` (see above), or pass it one-off with `--cert`/`--key`. A self-signed certificate still works on head units that do not check the phone's certificate.
+
 ## Wayland car display
 
 The Wayland backend is a private session, not an extra output on the laptop's compositor. It is meant for modern Wayland-only machines (GNOME, KDE Plasma, Hyprland, Sway, Ubuntu's default session) where X11 capture would fail.

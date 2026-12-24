@@ -14,6 +14,7 @@ fn usage() needs { std.sys.Stdio } {
     say("  linux-auto usb-status")
     say("  linux-auto wireless --bt AA:BB:CC:DD:EE:FF [--channel 1]")
     say("  linux-auto wireless-proof")
+    say("  linux-auto extract-key FILE [-o DIR] [--stdout] [--dump-bins] [--self-test] [-v]")
     say("  linux-auto wired-proof")
     say("  linux-auto loopback [--no-display] [--shots DIR]")
     say("  linux-auto demo [--shots DIR]")
@@ -155,6 +156,8 @@ pub fn main() -> u8 {
                 let port = parse_port(arg_value(args, "--port"), 5277)
                 let target = if host.is_empty() { "127.0.0.1" } else { host }
                 linux_auto.daemon.hu_sim(target, port, 1280, 720, 160, "/tmp/linux-auto-certs")?
+            } else if cmd == "extract-key" {
+                return linux_auto.aaextract.run(args)
             } else {
                 usage()
                 return 1

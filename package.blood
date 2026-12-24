@@ -2,7 +2,7 @@ Package {
     name: "linux-auto"
     version: "0.1.0"
     entry: "linux_auto.main"
-    deps: [Dep { name: "proto", source: .Blood }]
+    deps: [Dep { name: "proto", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "uint", source: .Blood }]
     ffi: Ffi {
         symbols: [
             "aap_tls_new",
