@@ -1,6 +1,6 @@
 # linux-auto
 
-`linux-auto` is a Linux reimplementation of the phone side of Android Auto, written in [Blood](https://github.com/anomalyco/blood). A car head unit, or a desktop head-unit simulator, sees this machine as the phone. The negotiated display is a second monitor running XFCE. The car surface is touch-only: taps, holds, drags, and scrolls are injected into that monitor. The laptop keyboard stays on the primary display. This program does not start an on-screen keyboard.
+`linux-auto` is a Linux reimplementation of the phone side of Android Auto, written in [Blood](https://github.com/anomalyco/blood). A car head unit, or a desktop head-unit simulator, sees this machine as the phone. The negotiated display is a dedicated second screen: a headless Wayland session by default when a wlroots compositor is installed, or Xvfb plus XFCE. The car surface is touch-only: taps, holds, drags, and scrolls are injected into that screen. The laptop keyboard stays on the primary display. This program does not start an on-screen keyboard. It does not steal windows from the laptop's existing desktop.
 
 The protocol follows the phone role in [AARE](https://github.com/prototux/AARE): version negotiation, TLS 1.2 inside `ENCAPSULATED_SSL`, service discovery, H.264 video, touch input, sensors, and PCM audio.
 
@@ -30,10 +30,14 @@ Debian or Ubuntu:
 sudo apt-get install -y \
   build-essential clang pkg-config \
   libssl-dev libx11-dev libxtst-dev libbluetooth-dev \
+  libwayland-dev libxkbcommon-dev wayland-protocols \
   xvfb xfce4 xfce4-terminal xfwm4 xfce4-panel xfdesktop4 \
+  labwc wlr-randr grim wf-recorder \
   ffmpeg openssl \
   pulseaudio-utils
 ```
+
+`labwc` is the preferred headless compositor. `sway` is a working fallback (`sudo apt-get install -y sway`). `grim` takes stills; `wf-recorder` is the fast H.264 path. If `wf-recorder` is missing, `linux-auto` captures with native `wlr-screencopy` and encodes through `ffmpeg`.
 
 Optional, for a real car or a wireless proof on hardware:
 
@@ -41,7 +45,7 @@ Optional, for a real car or a wireless proof on hardware:
 sudo apt-get install -y bluez network-manager
 ```
 
-Runtime tools used by the daemon: `Xvfb`, `xfce4-panel`, `xfwm4`, `xfdesktop`, `xfce4-terminal`, `xfconf-query`, `dbus-daemon`, `ffmpeg` with libx264, `openssl`, and `parec` when PulseAudio or PipeWire-Pulse is running. If no audio server is available, the phone sends PCM silence so the head unit's audio sink stays open.
+Runtime tools used by the daemon: `labwc` or `sway` plus `wlr-randr`/`grim`/`wf-recorder` for Wayland; `Xvfb`, `xfce4-panel`, `xfwm4`, `xfdesktop`, `xfce4-terminal`, `xfconf-query` for X11; and `dbus-daemon`, `ffmpeg` with libx264, `openssl`, and `parec` when PulseAudio or PipeWire-Pulse is running. If no audio server is available, the phone sends PCM silence so the head unit's audio sink stays open.
 
 ## Desktop head unit
 
@@ -49,7 +53,11 @@ The phone listens on TCP 5277, which is what `aare-headunit` and the Desktop Hea
 
 ```sh
 ./linux-auto listen --port 5277
+./linux-auto listen --port 5277 --backend wayland
+./linux-auto listen --port 5277 --backend x11
 ```
+
+`--backend auto` (the default) starts a dedicated headless Wayland session when `labwc` or `sway` is installed, otherwise Xvfb. `--backend wayland` requires a compositor. `--backend x11` keeps the original XFCE path. `--no-display` skips both and encodes a generated H.264 pattern.
 
 On another terminal, point a head-unit simulator at the phone:
 
@@ -69,11 +77,23 @@ adb forward tcp:5277 tcp:5277
 
 Self-signed certificates are generated under `/tmp/linux-auto-certs` on first run. Real cars usually require the Google Automotive Link phone certificate. Pass that identity with `--cert` and `--key`. A self-signed certificate is enough for the built-in simulator and for many desktop head units. See AARE's certificate notes for cars that reject anything else.
 
-`--no-display` skips XFCE and encodes a generated H.264 pattern instead. Use it when you only want the protocol.
+## Wayland car display
 
-## Touch display
+The Wayland backend is a private session, not an extra output on the laptop's compositor. It is meant for modern Wayland-only machines (GNOME, KDE Plasma, Hyprland, Sway, Ubuntu's default session) where X11 capture would fail.
 
-After the head unit opens the video channel, `linux-auto` starts `Xvfb` at the negotiated width, height, and DPI, then starts a touch-oriented XFCE session on that display:
+After the head unit opens the video channel:
+
+1. `linux-auto` creates an isolated `XDG_RUNTIME_DIR` and starts `labwc` with `WLR_BACKENDS=headless` (or `sway` with a generated config).
+2. `wlr-randr` sets `HEADLESS-1` to the negotiated width, height, and fractional scale (`dpi / 160`, so 160→1.0, 240→1.5, 320→2.0).
+3. A touch-friendly `car-ui` client fills that output: large Apps control, 56 px bar, no on-screen keyboard.
+4. `wf-recorder` or native `wlr-screencopy` captures the physical framebuffer as H.264 Annex B with SPS/PPS on keyframes.
+5. Incoming AAP touch is injected with `wlr-virtual-pointer` using absolute motion over the video extent, so fractional scale stays correct. Extra contacts become extra virtual pointers. Hardware keys use `virtual-keyboard`. Rotary events become wheel axis steps.
+
+Apps launched inside that session see only that `WAYLAND_DISPLAY`. They cannot reach the laptop's compositor.
+
+## X11 car display
+
+`--backend x11` starts `Xvfb` at the negotiated width, height, and DPI, then a touch-oriented XFCE session:
 
 - GTK touchscreen mode
 - 14 pt UI font and a 56 px panel
@@ -134,11 +154,13 @@ A proof that does not need a car radio runs the same WPP frames over TCP, then t
 ./linux-auto demo --shots /opt/cursor/artifacts
 ```
 
-The loopback starts the phone and the built-in head-unit simulator on a local TCP connection, completes version negotiation, TLS, and service discovery, streams H.264, and delivers a touch. `demo` also writes:
+The loopback starts the phone and the built-in head-unit simulator on a local TCP connection, completes version negotiation, TLS, and service discovery, streams H.264, and delivers a touch. `demo` prefers Wayland when a compositor is installed and writes:
 
-- `01-xfce-second-monitor.png` — XFCE on the virtual monitor
-- `02-h264-decoded.png` — a frame decoded from the AAP video channel
-- `03-touch-before.png` and `04-touch-after.png` — the Applications menu before and after a simulated touch
+- `01-wayland-car-display.png` — the dedicated Wayland car display at the negotiated size
+- `02-wayland-h264-decoded.png` — a frame decoded from the AAP video channel
+- `03-wayland-touch-before.png` and `04-wayland-touch-after.png` — the Apps control before and after a simulated touch
+
+`--backend x11` instead writes `01-xfce-second-monitor.png`, `02-h264-decoded.png`, `03-touch-before.png`, and `04-touch-after.png`.
 
 ## Tests
 
@@ -146,7 +168,7 @@ The loopback starts the phone and the built-in head-unit simulator on a local TC
 blood test --timeout 90
 ```
 
-Covered paths: AAP framing and fragmentation, protobuf discovery and touch reports, TLS handshake with the mock head unit, service discovery and channel open, touch-to-monitor mapping, gesture classification, WPP frames, wired one-frame loopback, wireless bootstrap, TCP H.264 loopback, and the XFCE capture plus touch path.
+Covered paths: AAP framing and fragmentation, protobuf discovery and touch reports, TLS handshake with the mock head unit, service discovery and channel open, touch-to-monitor mapping, Wayland DPI/scale mapping, backend selection (`auto`/`wayland`/`x11`), gesture classification, WPP frames, wired one-frame loopback, wireless bootstrap, TCP H.264 loopback, the XFCE capture plus touch path, and the headless Wayland session plus H.264 plus touch path.
 
 ## Known limitations
 
@@ -154,5 +176,6 @@ Covered paths: AAP framing and fragmentation, protobuf discovery and touch repor
 - A real car may reject a self-signed phone certificate.
 - This VM cannot exercise USB gadget mode, Bluetooth, or Wi-Fi. Those transports are implemented and the userspace proofs pass here.
 - Audio capture needs a running PulseAudio or PipeWire-Pulse server. Otherwise the phone sends silence.
-- The virtual monitor is a separate X display. It is not added as an output of the laptop's existing X session.
+- The car display is a dedicated session (headless Wayland or a separate X display). It is not added as an output of the laptop's existing desktop, and windows cannot be dragged from the laptop onto the car screen.
+- Wayland capture needs a wlroots compositor. GNOME/KDE are not used as the car display; they stay on the laptop.
 - Sensor support answers night-mode and driving-status requests. It does not read a real GPS.

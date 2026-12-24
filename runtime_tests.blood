@@ -23,7 +23,7 @@ test "wired one-frame stream loopback" {
 }
 
 test "wireless bootstrap proof then aap loopback" {
-    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } {
         let opt = linux_auto.daemon.Options.defaults()
         opt.display = false
         opt.cert_dir = "/tmp/linux-auto-test-certs"
@@ -32,7 +32,7 @@ test "wireless bootstrap proof then aap loopback" {
 }
 
 test "tcp loopback streams h264 and delivers touch" {
-    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } {
         let opt = linux_auto.daemon.Options.defaults()
         opt.display = false
         opt.cert_dir = "/tmp/linux-auto-test-certs"
@@ -41,9 +41,10 @@ test "tcp loopback streams h264 and delivers touch" {
 }
 
 test "xfce second monitor encodes h264 and accepts touch" {
-    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } {
         let opt = linux_auto.daemon.Options.defaults()
         opt.display = true
+        opt.backend = .X11
         opt.width = 1280
         opt.height = 720
         opt.dpi = 160
@@ -53,5 +54,23 @@ test "xfce second monitor encodes h264 and accepts touch" {
         assert std.sys.Fs.exists("/opt/cursor/artifacts/02-h264-decoded.png")?
         assert std.sys.Fs.exists("/opt/cursor/artifacts/03-touch-before.png")?
         assert std.sys.Fs.exists("/opt/cursor/artifacts/04-touch-after.png")?
+    }
+}
+
+test "wayland headless session encodes h264 and accepts touch" {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } {
+        assert linux_auto.backend.available()
+        let opt = linux_auto.daemon.Options.defaults()
+        opt.display = true
+        opt.backend = .Wayland
+        opt.width = 1280
+        opt.height = 720
+        opt.dpi = 160
+        opt.cert_dir = "/tmp/linux-auto-test-certs-wl"
+        linux_auto.daemon.loopback(opt, "/opt/cursor/artifacts")?
+        assert std.sys.Fs.exists("/opt/cursor/artifacts/01-wayland-car-display.png")?
+        assert std.sys.Fs.exists("/opt/cursor/artifacts/02-wayland-h264-decoded.png")?
+        assert std.sys.Fs.exists("/opt/cursor/artifacts/03-wayland-touch-before.png")?
+        assert std.sys.Fs.exists("/opt/cursor/artifacts/04-wayland-touch-after.png")?
     }
 }

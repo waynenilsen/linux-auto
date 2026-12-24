@@ -8,9 +8,9 @@ fn say(text: str) needs { std.sys.Stdio } {
 fn usage() needs { std.sys.Stdio } {
     say("linux-auto — Android Auto phone for Linux, written in Blood")
     say("usage:")
-    say("  linux-auto listen [--port 5277] [--no-display]")
-    say("  linux-auto connect --host IP [--port 5277] [--no-display]")
-    say("  linux-auto usb [--mode auto|accessory|gadget] [--no-display]")
+    say("  linux-auto listen [--port 5277] [--backend auto|wayland|x11] [--no-display]")
+    say("  linux-auto connect --host IP [--port 5277] [--backend auto|wayland|x11] [--no-display]")
+    say("  linux-auto usb [--mode auto|accessory|gadget] [--backend auto|wayland|x11] [--no-display]")
     say("  linux-auto usb-status")
     say("  linux-auto wireless --bt AA:BB:CC:DD:EE:FF [--channel 1]")
     say("  linux-auto wireless-proof")
@@ -47,6 +47,7 @@ fn parse_port(text: str, fallback: u16) -> u16 {
 fn options_from(args: Vec<str>) -> linux_auto.daemon.Options {
     let opt = linux_auto.daemon.Options.defaults()
     opt.display = !has_flag(args, "--no-display")
+    opt.backend = linux_auto.backend.parse(arg_value(args, "--backend"))
     let cert = arg_value(args, "--cert")
     let key = arg_value(args, "--key")
     if !cert.is_empty() { opt.cert = cert }
@@ -57,7 +58,7 @@ fn options_from(args: Vec<str>) -> linux_auto.daemon.Options {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Usb } {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland, linux_auto.native.Usb } {
         let args = std.os.args()
         if args.len() == 0 {
             usage()
@@ -112,6 +113,20 @@ pub fn main() -> u8 {
                 demo.width = 1280
                 demo.height = 720
                 linux_auto.daemon.loopback(demo, dir)?
+            } else if cmd == "car-ui" {
+                let w_s = arg_value(args, "--width")
+                let h_s = arg_value(args, "--height")
+                let w = if args.len() > 1 { (std.num.parse_u64(args[1]) ?? 1280).to_i32() } else if w_s.is_empty() { 1280 } else { (std.num.parse_u64(w_s) ?? 1280).to_i32() }
+                let h = if args.len() > 2 { (std.num.parse_u64(args[2]) ?? 720).to_i32() } else if h_s.is_empty() { 720 } else { (std.num.parse_u64(h_s) ?? 720).to_i32() }
+                let name = std.bytes.of_str("")
+                let _ = linux_auto.native.Wayland.car_ui_run(name.view_of(), w, h)
+            } else if cmd == "wl-grab" {
+                let display = if args.len() > 1 { args[1].clone() } else { "" }
+                let w = if args.len() > 2 { (std.num.parse_u64(args[2]) ?? 1280).to_i32() } else { 1280 }
+                let h = if args.len() > 3 { (std.num.parse_u64(args[3]) ?? 720).to_i32() } else { 720 }
+                let fps = if args.len() > 4 { (std.num.parse_u64(args[4]) ?? 30).to_i32() } else { 30 }
+                let name = std.bytes.of_str(display)
+                let _ = linux_auto.native.Wayland.wayland_grab_run(name.view_of(), w, h, fps)
             } else if cmd == "hu-sim" {
                 let host = arg_value(args, "--host")
                 let port = parse_port(arg_value(args, "--port"), 5277)

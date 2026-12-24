@@ -4,6 +4,39 @@ pub const SLOP: u32 = 12
 pub const HOLD_MS: u64 = 450
 pub const SCROLL_STEP: i32 = 24
 
+/// Android Auto density 160 is 1.0 scale. Values are milli-scale (1000 = 1.0).
+pub fn dpi_to_milli_scale(dpi: u32) -> u32 {
+    if dpi == 0 { return 1000 }
+    let milli = (dpi * 1000) / 160
+    if milli < 1000 { 1000 } else { milli }
+}
+
+/// Format milli-scale as a compositor scale string such as "1.250".
+pub fn milli_to_scale_text(milli: u32) -> str {
+    let m = if milli == 0 { 1000 } else { milli }
+    let whole = m / 1000
+    let frac = m - whole * 1000
+    let a = frac / 100
+    let rest = frac - a * 100
+    let b = rest / 10
+    let c = rest - b * 10
+    "$whole.$a$b$c"
+}
+
+pub fn physical_to_logical(px: u32, milli: u32) -> u32 {
+    let m = if milli == 0 { 1000 } else { milli }
+    (px * 1000) / m
+}
+
+pub fn logical_to_physical(lx: u32, milli: u32) -> u32 {
+    let m = if milli == 0 { 1000 } else { milli }
+    (lx * m) / 1000
+}
+
+pub fn logical_size(phys_w: u32, phys_h: u32, milli: u32) -> (u32, u32) {
+    (physical_to_logical(phys_w, milli), physical_to_logical(phys_h, milli))
+}
+
 /// Map a head-unit touch coordinate onto the virtual monitor.
 pub fn touch_to_monitor(tx: u32, ty: u32, touch_w: u32, touch_h: u32, mon_w: u32, mon_h: u32) -> (u32, u32) {
     let tw = if touch_w == 0 { mon_w } else { touch_w }
@@ -36,6 +69,28 @@ pub fn android_to_keysym(code: u32) -> u32 {
         88 => 0xff51,      // MEDIA_PREVIOUS
         126 => 0xff0d,     // MEDIA_PLAY
         127 => 0x20,       // MEDIA_PAUSE
+        _ => 0,
+    }
+}
+
+/// Android keycode to Linux evdev key. Unknown keys return 0.
+/// Used by the Wayland virtual-keyboard path.
+pub fn android_to_evdev(code: u32) -> u32 {
+    match code {
+        3 => 102,        // HOME
+        4 => 1,          // BACK -> KEY_ESC
+        19 => 103,       // DPAD_UP
+        20 => 108,       // DPAD_DOWN
+        21 => 105,       // DPAD_LEFT
+        22 => 106,       // DPAD_RIGHT
+        23 => 28,        // DPAD_CENTER -> KEY_ENTER
+        66 => 28,        // ENTER
+        84 => 103,       // SEARCH treated as Up
+        85 => 57,        // MEDIA_PLAY_PAUSE -> space
+        87 => 163,       // MEDIA_NEXT
+        88 => 165,       // MEDIA_PREVIOUS
+        126 => 28,       // MEDIA_PLAY
+        127 => 57,       // MEDIA_PAUSE
         _ => 0,
     }
 }

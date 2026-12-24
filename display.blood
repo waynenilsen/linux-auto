@@ -5,13 +5,16 @@ pub struct Error {
     pub code: u16
 }
 
-/// A virtual X11 monitor running a touch-oriented XFCE session.
+/// A dedicated car display: Xvfb+XFCE or a headless Wayland session.
 /// Child slots are owned here and released by `Screen.stop`.
 pub struct Screen {
+    pub kind: linux_auto.backend.Kind
     pub display: str
+    pub output: str
     pub width: u32
     pub height: u32
     pub dpi: u32
+    pub scale_milli: u32
     pub root: str
     pub bus: str
     pub env: Vec<str>
@@ -185,8 +188,156 @@ fn spawn_one(mut screen: Screen, program: str, args: Vec<str>) -> () needs { std
     screen.slots.push(slot)
 }
 
+fn wait_for_socket(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let tries: u32 = 0
+    while tries < 80 {
+        if std.sys.Fs.exists(path) ?? false { return true }
+        sleep_ms(50)
+        tries += 1
+    }
+    false
+}
+
+fn wayland_session_env(root: str, bus: str) -> Vec<str> needs { std.sys.Env } {
+    let runtime = std.path.join(root, "runtime")
+    let env = linux_auto.child.base_env()
+    let env = linux_auto.child.set_env(env, "XDG_RUNTIME_DIR", runtime)
+    let env = linux_auto.child.set_env(env, "XDG_CONFIG_HOME", std.path.join(root, "config"))
+    let env = linux_auto.child.set_env(env, "XDG_CONFIG_DIRS", std.path.join(root, "config"))
+    let env = linux_auto.child.set_env(env, "XDG_CACHE_HOME", std.path.join(root, "cache"))
+    let env = linux_auto.child.set_env(env, "XDG_DATA_HOME", std.path.join(root, "data"))
+    let env = linux_auto.child.set_env(env, "XDG_CURRENT_DESKTOP", "labwc:wlroots")
+    let env = linux_auto.child.set_env(env, "XDG_SESSION_TYPE", "wayland")
+    let env = linux_auto.child.set_env(env, "WAYLAND_DISPLAY", "wayland-0")
+    let env = linux_auto.child.set_env(env, "WLR_BACKENDS", "headless")
+    let env = linux_auto.child.set_env(env, "WLR_LIBINPUT_NO_DEVICES", "1")
+    let env = linux_auto.child.set_env(env, "WLR_RENDERER", "pixman")
+    let env = linux_auto.child.set_env(env, "LIBSEAT_BACKEND", "noop")
+    let env = linux_auto.child.set_env(env, "GDK_BACKEND", "wayland")
+    let env = linux_auto.child.set_env(env, "QT_QPA_PLATFORM", "wayland")
+    let env = linux_auto.child.set_env(env, "MOZ_ENABLE_WAYLAND", "1")
+    linux_auto.child.set_env(env, "DBUS_SESSION_BUS_ADDRESS", bus)
+}
+
+fn write_labwc(root: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(root, "config/labwc")
+    std.sys.Fs.make_dir_all(dir)?
+    write_text(std.path.join(dir, "autostart"), "# linux-auto owns startup; no on-screen keyboard\n")?
+    write_text(std.path.join(dir, "environment"), "XKB_DEFAULT_LAYOUT=us\n")?
+    write_text(std.path.join(dir, "rc.xml"), "<?xml version=\"1.0\"?>
+<labwc_config>
+  <core>
+    <gap>0</gap>
+  </core>
+  <theme>
+    <font place=\"ActiveWindow\" name=\"sans\" size=\"14\"/>
+    <font place=\"MenuItem\" name=\"sans\" size=\"14\"/>
+    <titlebar>
+      <showTitle>yes</showTitle>
+    </titlebar>
+  </theme>
+  <keyboard>
+    <default/>
+  </keyboard>
+  <mouse>
+    <default/>
+    <context name=\"Root\">
+      <mousebind button=\"Left\" action=\"Press\">
+        <action name=\"None\"/>
+      </mousebind>
+      <mousebind button=\"Right\" action=\"Press\">
+        <action name=\"None\"/>
+      </mousebind>
+    </context>
+  </mouse>
+</labwc_config>
+")?
+}
+
+fn write_sway(root: str, width: u32, height: u32, scale: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(root, "config/sway")
+    std.sys.Fs.make_dir_all(dir)?
+    let w = "$width"
+    let h = "$height"
+    write_text(std.path.join(dir, "config"), "output HEADLESS-1 resolution ${w}x${h} scale $scale
+xwayland disable
+font pango:Sans 14
+titlebar_padding 12 8
+default_border pixel 3
+")?
+}
+
+fn pick_wayland_root() -> str needs { std.sys.Fs } {
+    let n: u32 = 90
+    while n < 120 {
+        let root = "/tmp/linux-auto-wl-$n"
+        let sock = std.path.join(root, "runtime/wayland-0")
+        if !(std.sys.Fs.exists(sock) ?? false) { return root }
+        n += 1
+    }
+    "/tmp/linux-auto-wl-90"
+}
+
+fn start_wayland(width: u32, height: u32, dpi: u32) -> Screen needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, linux_auto.native.Io, linux_auto.native.Wayland } fails { Error } {
+    let bin = linux_auto.backend.compositor_bin()
+    if bin.is_empty() { fail Error { code: 8 } }
+    let kind_name = linux_auto.backend.compositor_kind(bin)
+    let milli = linux_auto.mapping.dpi_to_milli_scale(dpi)
+    let scale = linux_auto.mapping.milli_to_scale_text(milli)
+    let root = pick_wayland_root()
+    std.sys.Fs.make_dir_all(std.path.join(root, "runtime")) ?? { fail Error { code: 1 } }
+    std.sys.Fs.make_dir_all(std.path.join(root, "cache")) ?? { fail Error { code: 1 } }
+    std.sys.Fs.make_dir_all(std.path.join(root, "data")) ?? { fail Error { code: 1 } }
+    if kind_name == "sway" {
+        write_sway(root, width, height, scale) ?? { fail Error { code: 1 } }
+    } else {
+        write_labwc(root) ?? { fail Error { code: 1 } }
+    }
+    let bus_pair = start_bus() ?? { fail Error { code: 3 } }
+    let env = wayland_session_env(root, bus_pair.1)
+    let slot = if kind_name == "sway" {
+        linux_auto.child.spawn(bin, ["-c", std.path.join(root, "config/sway/config")], env.clone(), false) ?? {
+            linux_auto.child.stop(bus_pair.0)
+            fail Error { code: 5 }
+        }
+    } else {
+        linux_auto.child.spawn(bin, ["-C", std.path.join(root, "config/labwc")], env.clone(), false) ?? {
+            linux_auto.child.stop(bus_pair.0)
+            fail Error { code: 5 }
+        }
+    }
+    let sock = std.path.join(root, "runtime/wayland-0")
+    if !wait_for_socket(sock) {
+        linux_auto.child.stop(slot)
+        linux_auto.child.stop(bus_pair.0)
+        fail Error { code: 6 }
+    }
+    let screen = Screen {
+        kind: .Wayland,
+        display: sock.clone(),
+        output: "HEADLESS-1",
+        width, height, dpi,
+        scale_milli: milli,
+        root: root.clone(),
+        bus: bus_pair.1.clone(),
+        env: env.clone(),
+        slots: [slot, bus_pair.0],
+    }
+    sleep_ms(150)
+    if kind_name != "sway" {
+        let mode = "${width}x${height}"
+        let _ = linux_auto.child.run_success("wlr-randr", ["--output", "HEADLESS-1", "--custom-mode", mode, "--scale", scale], env.clone()) ?? ()
+        sleep_ms(150)
+    }
+    let logical = linux_auto.mapping.logical_size(width, height, milli)
+    let sock = std.bytes.of_str(screen.display)
+    let _ = linux_auto.native.Wayland.car_ui_spawn(sock.view_of(), logical.0.to_i32(), logical.1.to_i32())
+    sleep_ms(800)
+    screen
+}
+
 /// Start Xvfb at `width` x `height` and a touch-oriented XFCE session on it.
-pub fn start(width: u32, height: u32, dpi: u32) -> Screen needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, linux_auto.native.Io } fails { Error } {
+fn start_x11(width: u32, height: u32, dpi: u32) -> Screen needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, linux_auto.native.Io, linux_auto.native.Wayland } fails { Error } {
     let picked = pick_display()
     let display_num = picked.0
     let display = picked.1
@@ -207,8 +358,11 @@ pub fn start(width: u32, height: u32, dpi: u32) -> Screen needs { std.sys.Env, s
     }
     let env = session_env(display, root, bus_pair.1)
     let screen = Screen {
+        kind: .X11,
         display: display.clone(),
+        output: display.clone(),
         width, height, dpi,
+        scale_milli: linux_auto.mapping.dpi_to_milli_scale(dpi),
         root: root.clone(),
         bus: bus_pair.1.clone(),
         env: env.clone(),
@@ -250,7 +404,14 @@ pub fn start(width: u32, height: u32, dpi: u32) -> Screen needs { std.sys.Env, s
     screen
 }
 
-pub fn Screen.stop(screen: Screen) needs { linux_auto.native.Io } {
+/// Start a dedicated car display for `kind`. Wayland is an isolated headless
+/// compositor; X11 is Xvfb plus XFCE. Neither attaches to the laptop session.
+pub fn start(kind: linux_auto.backend.Kind, width: u32, height: u32, dpi: u32) -> Screen needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, linux_auto.native.Io, linux_auto.native.Wayland } fails { Error } {
+    if kind is .Wayland { start_wayland(width, height, dpi)? } else { start_x11(width, height, dpi)? }
+}
+
+pub fn Screen.stop(screen: Screen) needs { linux_auto.native.Io, linux_auto.native.Wayland } {
+    if screen.kind is .Wayland { linux_auto.native.Wayland.car_ui_stop() }
     let i = screen.slots.len()
     while i > 0 {
         i -= 1
@@ -260,6 +421,20 @@ pub fn Screen.stop(screen: Screen) needs { linux_auto.native.Io } {
 
 /// Capture the current virtual monitor as a PNG.
 pub fn screenshot(screen: Screen, path: str) -> () needs { std.sys.Process } fails { Error } {
+    if screen.kind is .Wayland {
+        let grim = try {
+            linux_auto.child.run_success("grim", ["-o", screen.output.clone(), path.clone()], screen.env.clone())?
+            true
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => false,
+            std.sys.Nonzero { output: _ } => false,
+        }
+        if grim { return }
+        linux_auto.child.run_success("grim", [path.clone()], screen.env.clone()) ?? {
+            fail Error { code: 7 }
+        }
+        return
+    }
     let size = "${screen.width}x${screen.height}"
     linux_auto.child.run_success("ffmpeg", [
         "-y", "-hide_banner", "-loglevel", "error",
@@ -271,6 +446,12 @@ pub fn screenshot(screen: Screen, path: str) -> () needs { std.sys.Process } fai
 }
 
 pub fn Screen.panel_point(screen: Screen) -> (u32, u32) {
-    let _ = screen
-    (70, 16)
+    if screen.kind is .Wayland {
+        // Centre of the car-ui Apps button, converted from logical to video pixels.
+        let x = linux_auto.mapping.logical_to_physical(90, screen.scale_milli)
+        let y = linux_auto.mapping.logical_to_physical(28, screen.scale_milli)
+        (x, y)
+    } else {
+        (70, 16)
+    }
 }

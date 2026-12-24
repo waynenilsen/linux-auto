@@ -107,6 +107,43 @@ test "touch coordinates map onto the monitor and clamp" {
     assert r.0 == 0 && r.1 == 0
 }
 
+test "backend selection prefers wayland when a compositor is installed" {
+    provide { std.sys.Host } {
+        assert linux_auto.backend.parse("wayland") is .Wayland
+        assert linux_auto.backend.parse("wl") is .Wayland
+        assert linux_auto.backend.parse("x11") is .X11
+        assert linux_auto.backend.parse("auto") is .Auto
+        assert linux_auto.backend.parse("") is .Auto
+        assert linux_auto.backend.resolve(.X11) is .X11
+        assert linux_auto.backend.resolve(.Wayland) is .Wayland
+        let auto = linux_auto.backend.resolve(.Auto)
+        if linux_auto.backend.available() {
+            assert auto is .Wayland
+        } else {
+            assert auto is .X11
+        }
+        assert linux_auto.backend.Choice.name(.Auto) == "auto"
+        assert linux_auto.backend.Kind.name(.Wayland) == "wayland"
+    }
+}
+
+test "wayland scale mapping from head-unit dpi" {
+    assert linux_auto.mapping.dpi_to_milli_scale(160) == 1000
+    assert linux_auto.mapping.dpi_to_milli_scale(240) == 1500
+    assert linux_auto.mapping.dpi_to_milli_scale(320) == 2000
+    assert linux_auto.mapping.milli_to_scale_text(1000) == "1.000"
+    assert linux_auto.mapping.milli_to_scale_text(1250) == "1.250"
+    assert linux_auto.mapping.milli_to_scale_text(1500) == "1.500"
+    let log = linux_auto.mapping.logical_size(1280, 720, 2000)
+    assert log.0 == 640 && log.1 == 360
+    let phys = linux_auto.mapping.logical_to_physical(90, 1500)
+    assert phys == 135
+    let p = linux_auto.mapping.touch_to_monitor(1279, 719, 1280, 720, 640, 360)
+    assert p.0 == 639 && p.1 == 359
+    assert linux_auto.mapping.android_to_evdev(4) == 1
+    assert linux_auto.mapping.android_to_evdev(3) == 102
+}
+
 test "touch gestures distinguish tap hold drag and scroll" {
     let t = linux_auto.mapping.TouchTrack.new()
     let g0 = linux_auto.mapping.TouchTrack.sample(mut t, linux_auto.ids.ACTION_DOWN, 10, 10, 0)

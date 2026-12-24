@@ -7,6 +7,7 @@ pub struct Error {
 
 pub struct Options {
     pub display: bool
+    pub backend: linux_auto.backend.Choice
     pub width: u32
     pub height: u32
     pub dpi: u32
@@ -19,6 +20,7 @@ pub struct Options {
 pub fn Options.defaults() -> Options {
     Options {
         display: true,
+        backend: .Auto,
         width: 1280,
         height: 720,
         dpi: 160,
@@ -73,12 +75,15 @@ fn Media.idle() -> Media {
     Media {
         screen_on: false,
         screen: linux_auto.display.Screen {
-            display: "", width: 0, height: 0, dpi: 0, root: "", bus: "", env: [], slots: [],
+            kind: .X11,
+            display: "", output: "", width: 0, height: 0, dpi: 0, scale_milli: 1000,
+            root: "", bus: "", env: [], slots: [],
         },
         enc_on: false,
         enc: linux_auto.capture.Encoder { slot: -1, buf: std.bytes.Bytes.new(), width: 0, height: 0, fps: 0 },
         input_on: false,
         input: linux_auto.input.Sink {
+            kind: .X11,
             open: false,
             track: linux_auto.mapping.TouchTrack.new(),
             button_down: false,
@@ -94,7 +99,7 @@ fn Media.idle() -> Media {
     }
 }
 
-fn Media.stop(mut m: Media) needs { linux_auto.native.Io, linux_auto.native.X11 } {
+fn Media.stop(mut m: Media) needs { linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } {
     if m.enc_on {
         linux_auto.capture.Encoder.stop(m.enc)
         m.enc_on = false
@@ -111,7 +116,7 @@ fn Media.stop(mut m: Media) needs { linux_auto.native.Io, linux_auto.native.X11 
     }
 }
 
-fn Media.ensure(mut m: Media, phone: linux_auto.session.Phone, want_display: bool) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, linux_auto.native.Io, linux_auto.native.X11 } fails { Error } {
+fn Media.ensure(mut m: Media, phone: linux_auto.session.Phone, want_display: bool, backend: linux_auto.backend.Choice) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
     if !phone.video_started || m.enc_on { return }
     if !want_display {
         let enc = linux_auto.capture.start_pattern(phone.width, phone.height, phone.fps, linux_auto.child.base_env()) ?? { fail Error { code: 3 } }
@@ -119,13 +124,23 @@ fn Media.ensure(mut m: Media, phone: linux_auto.session.Phone, want_display: boo
         m.enc_on = true
         return
     }
-    let screen = linux_auto.display.start(phone.width, phone.height, phone.dpi) ?? { fail Error { code: 2 } }
-    say("display ${screen.display} ${screen.width}x${screen.height} dpi ${screen.dpi}")
-    let enc = linux_auto.capture.start(screen.display, phone.width, phone.height, phone.fps, screen.env.clone()) ?? {
-        linux_auto.display.Screen.stop(screen)
-        fail Error { code: 3 }
+    let kind = linux_auto.backend.resolve(backend)
+    let screen = linux_auto.display.start(kind, phone.width, phone.height, phone.dpi) ?? { fail Error { code: 2 } }
+    let kind_name = linux_auto.backend.Kind.name(kind)
+    let choice_name = linux_auto.backend.Choice.name(backend)
+    say("display $kind_name ($choice_name) ${screen.display} ${screen.width}x${screen.height} dpi ${screen.dpi} scale ${screen.scale_milli}")
+    let enc = if kind is .Wayland {
+        linux_auto.capture.start_wayland(screen.display, screen.output, phone.width, phone.height, phone.fps, screen.env.clone()) ?? {
+            linux_auto.display.Screen.stop(screen)
+            fail Error { code: 3 }
+        }
+    } else {
+        linux_auto.capture.start(screen.display, phone.width, phone.height, phone.fps, screen.env.clone()) ?? {
+            linux_auto.display.Screen.stop(screen)
+            fail Error { code: 3 }
+        }
     }
-    let input = linux_auto.input.open(screen.display, phone.touch_w, phone.touch_h, phone.width, phone.height) ?? {
+    let input = linux_auto.input.open(kind, screen.display, phone.touch_w, phone.touch_h, phone.width, phone.height) ?? {
         linux_auto.capture.Encoder.stop(enc)
         linux_auto.display.Screen.stop(screen)
         fail Error { code: 4 }
@@ -138,9 +153,11 @@ fn Media.ensure(mut m: Media, phone: linux_auto.session.Phone, want_display: boo
     m.input = input
     m.input_on = true
     m.audio = audio
+    // Give the car-ui client time to bind the virtual pointer on the seat.
+    std.sys.Clock.sleep(std.time.millis(250))
 }
 
-fn Media.apply_input(mut m: Media, phone: linux_auto.session.Phone) -> () needs { std.sys.Clock, linux_auto.native.X11 } {
+fn Media.apply_input(mut m: Media, phone: linux_auto.session.Phone) -> () needs { std.sys.Clock, linux_auto.native.X11, linux_auto.native.Wayland } {
     if !m.input_on { return }
     while m.touch_seen < phone.touches.len() {
         let ev = phone.touches[m.touch_seen]
@@ -185,7 +202,7 @@ fn Media.push_audio(mut m: Media, mut phone: linux_auto.session.Phone) -> () nee
     linux_auto.session.Phone.send_audio(mut phone, now_us(), pcm.view_of()) ?? { fail Error { code: 7 } }
 }
 
-fn pump_link(mut phone: linux_auto.session.Phone, mut link: linux_auto.link.Link, move media: Media, opt: Options) -> Media needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } fails { Error } {
+fn pump_link(mut phone: linux_auto.session.Phone, mut link: linux_auto.link.Link, move media: Media, opt: Options) -> Media needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
     let started = now_ms()
     loop {
         let _ = linux_auto.link.Link.read_some(mut link) ?? { fail Error { code: 8 } }
@@ -194,7 +211,7 @@ fn pump_link(mut phone: linux_auto.session.Phone, mut link: linux_auto.link.Link
             link.inbox.clear()
             linux_auto.session.Phone.on_bytes(mut phone, chunk.view_of()) ?? { fail Error { code: 9 } }
         }
-        Media.ensure(mut media, phone, opt.display)?
+        Media.ensure(mut media, phone, opt.display, opt.backend)?
         Media.apply_input(mut media, phone)
         Media.push_video(mut media, mut phone)?
         if phone.audio_open { Media.push_audio(mut media, mut phone)? }
@@ -208,7 +225,7 @@ fn pump_link(mut phone: linux_auto.session.Phone, mut link: linux_auto.link.Link
     media
 }
 
-fn pump_usb(mut phone: linux_auto.session.Phone, mut pipe: linux_auto.usb.Pipe, move media: Media, opt: Options) -> Media needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Usb } fails { Error } {
+fn pump_usb(mut phone: linux_auto.session.Phone, mut pipe: linux_auto.usb.Pipe, move media: Media, opt: Options) -> Media needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland, linux_auto.native.Usb } fails { Error } {
     let started = now_ms()
     loop {
         if !linux_auto.usb.ready() {
@@ -222,7 +239,7 @@ fn pump_usb(mut phone: linux_auto.session.Phone, mut pipe: linux_auto.usb.Pipe, 
             pipe.inbox.clear()
             linux_auto.session.Phone.on_bytes(mut phone, chunk.view_of()) ?? { fail Error { code: 9 } }
         }
-        Media.ensure(mut media, phone, opt.display)?
+        Media.ensure(mut media, phone, opt.display, opt.backend)?
         Media.apply_input(mut media, phone)
         Media.push_video(mut media, mut phone)?
         if phone.audio_open { Media.push_audio(mut media, mut phone)? }
@@ -236,7 +253,7 @@ fn pump_usb(mut phone: linux_auto.session.Phone, mut pipe: linux_auto.usb.Pipe, 
     media
 }
 
-pub fn serve_tcp(port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } fails { Error } {
+pub fn serve_tcp(port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
     let id = load_identity(opt)?
     let bound = linux_auto.link.listen(port) ?? { fail Error { code: 10 } }
     say("listening on ${bound.1}")
@@ -260,7 +277,7 @@ pub fn serve_tcp(port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto
     linux_auto.link.Link.close(mut listener)
 }
 
-pub fn connect_tcp(host: str, port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } fails { Error } {
+pub fn connect_tcp(host: str, port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
     let id = load_identity(opt)?
     let raw = linux_auto.link.connect(host, port) ?? { fail Error { code: 10 } }
     let phone = linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of()) ?? { fail Error { code: 11 } }
@@ -272,7 +289,7 @@ pub fn connect_tcp(host: str, port: u16, opt: Options) -> () needs { std.sys.Hos
     linux_auto.session.Phone.close(phone)
 }
 
-pub fn serve_usb(mode: i32, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Usb } fails { Error } {
+pub fn serve_usb(mode: i32, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland, linux_auto.native.Usb } fails { Error } {
     let st = linux_auto.usb.status()
     say("udc=${st.udc} accessory=${st.accessory}")
     linux_auto.usb.open(mode) ?? { fail Error { code: 12 } }
@@ -286,7 +303,7 @@ pub fn serve_usb(mode: i32, opt: Options) -> () needs { std.sys.Host, linux_auto
     linux_auto.session.Phone.close(phone)
 }
 
-pub fn serve_wireless(addr: str, channel: i32, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } fails { Error } {
+pub fn serve_wireless(addr: str, channel: i32, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
     let raw = linux_auto.wireless.connect_car(addr, channel, true) ?? { fail Error { code: 13 } }
     let id = load_identity(opt)?
     let phone = linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of()) ?? { fail Error { code: 11 } }
@@ -298,7 +315,7 @@ pub fn serve_wireless(addr: str, channel: i32, opt: Options) -> () needs { std.s
     linux_auto.session.Phone.close(phone)
 }
 
-fn pump_pair(mut phone: linux_auto.session.Phone, mut hu: linux_auto.headunit.HeadUnit, mut phone_link: linux_auto.link.Link, mut hu_link: linux_auto.link.Link, move media: Media, want_display: bool, want_frames: u32) -> Media needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } fails { Error } {
+fn pump_pair(mut phone: linux_auto.session.Phone, mut hu: linux_auto.headunit.HeadUnit, mut phone_link: linux_auto.link.Link, mut hu_link: linux_auto.link.Link, move media: Media, want_display: bool, backend: linux_auto.backend.Choice, want_frames: u32) -> Media needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
     let started = now_ms()
     loop {
         let _ = linux_auto.link.Link.read_some(mut phone_link) ?? { fail Error { code: 8 } }
@@ -313,7 +330,7 @@ fn pump_pair(mut phone: linux_auto.session.Phone, mut hu: linux_auto.headunit.He
             hu_link.inbox.clear()
             linux_auto.headunit.HeadUnit.on_bytes(mut hu, chunk.view_of()) ?? { fail Error { code: 9 } }
         }
-        Media.ensure(mut media, phone, want_display)?
+        Media.ensure(mut media, phone, want_display, backend)?
         Media.apply_input(mut media, phone)
         Media.push_video(mut media, mut phone)?
         let pout = linux_auto.session.Phone.take_out(mut phone)
@@ -329,7 +346,7 @@ fn pump_pair(mut phone: linux_auto.session.Phone, mut hu: linux_auto.headunit.He
     media
 }
 
-fn pump_touch(mut phone: linux_auto.session.Phone, mut hu: linux_auto.headunit.HeadUnit, mut phone_link: linux_auto.link.Link, mut hu_link: linux_auto.link.Link, mut media: Media, want: u32) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } fails { Error } {
+fn pump_touch(mut phone: linux_auto.session.Phone, mut hu: linux_auto.headunit.HeadUnit, mut phone_link: linux_auto.link.Link, mut hu_link: linux_auto.link.Link, mut media: Media, want: u32) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
     let started = now_ms()
     while phone.touch_count < want && now_ms() < started + 3000 {
         let hout = linux_auto.headunit.HeadUnit.take_out(mut hu)
@@ -367,7 +384,7 @@ fn connect_local(port: u16) -> (i32, i32) needs { std.sys.Net, std.sys.Clock, li
 }
 
 /// TCP loopback of the phone against the built-in head-unit simulator.
-pub fn loopback(opt: Options, shot_dir: str) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } fails { Error } {
+pub fn loopback(opt: Options, shot_dir: str) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
     let phone_id = load_identity(opt)?
     let hu_id = linux_auto.certs.generate(std.path.join(opt.cert_dir, "hu"), "hu-sim") ?? { fail Error { code: 1 } }
     let pair = connect_local(0)?
@@ -377,25 +394,37 @@ pub fn loopback(opt: Options, shot_dir: str) -> () needs { std.sys.Host, linux_a
     let phone_link = linux_auto.link.Link.tcp(pair.0)
     let hu_link = linux_auto.link.Link.tcp(pair.1)
     let media = Media.idle()
-    let media = pump_pair(mut phone, mut hu, mut phone_link, mut hu_link, move media, opt.display, 3)?
+    let media = pump_pair(mut phone, mut hu, mut phone_link, mut hu_link, move media, opt.display, opt.backend, 3)?
 
     if opt.display && media.screen_on && !shot_dir.is_empty() {
         std.sys.Fs.make_dir_all(shot_dir) ?? ()
-        let xfce = std.path.join(shot_dir, "01-xfce-second-monitor.png")
-        linux_auto.display.screenshot(media.screen, xfce) ?? { fail Error { code: 14 } }
-        say("screenshot $xfce")
+        let first = if media.screen.kind is .Wayland {
+            std.path.join(shot_dir, "01-wayland-car-display.png")
+        } else {
+            std.path.join(shot_dir, "01-xfce-second-monitor.png")
+        }
+        linux_auto.display.screenshot(media.screen, first) ?? { fail Error { code: 14 } }
+        say("screenshot $first")
     }
 
     if media.stream.len() > 0 && !shot_dir.is_empty() {
         let raw = std.path.join(shot_dir, "aap-video.h264")
-        let png = std.path.join(shot_dir, "02-h264-decoded.png")
+        let png = if media.screen_on && media.screen.kind is .Wayland {
+            std.path.join(shot_dir, "02-wayland-h264-decoded.png")
+        } else {
+            std.path.join(shot_dir, "02-h264-decoded.png")
+        }
         let env = if media.screen_on { media.screen.env.clone() } else { linux_auto.child.base_env() }
         linux_auto.capture.decode_png(media.stream.view_of(), raw, png, env) ?? { fail Error { code: 15 } }
         say("screenshot $png")
     }
 
     if opt.display && media.screen_on && !shot_dir.is_empty() {
-        let before = std.path.join(shot_dir, "03-touch-before.png")
+        let before = if media.screen.kind is .Wayland {
+            std.path.join(shot_dir, "03-wayland-touch-before.png")
+        } else {
+            std.path.join(shot_dir, "03-touch-before.png")
+        }
         linux_auto.display.screenshot(media.screen, before) ?? { fail Error { code: 14 } }
         say("screenshot $before")
     }
@@ -408,12 +437,16 @@ pub fn loopback(opt: Options, shot_dir: str) -> () needs { std.sys.Host, linux_a
     pump_touch(mut phone, mut hu, mut phone_link, mut hu_link, mut media, phone.touch_count + 1)?
 
     if opt.display && media.input_on {
-        let ptr = linux_auto.input.pointer()
+        let ptr = linux_auto.input.Sink.pointer(media.input)
         say("touch ${phone.touch_x},${phone.touch_y} pointer ${ptr.0},${ptr.1}")
     }
     if opt.display && media.screen_on && !shot_dir.is_empty() {
         std.sys.Clock.sleep(std.time.millis(400))
-        let after = std.path.join(shot_dir, "04-touch-after.png")
+        let after = if media.screen.kind is .Wayland {
+            std.path.join(shot_dir, "04-wayland-touch-after.png")
+        } else {
+            std.path.join(shot_dir, "04-touch-after.png")
+        }
         linux_auto.display.screenshot(media.screen, after) ?? { fail Error { code: 14 } }
         say("screenshot $after")
     }
@@ -431,7 +464,7 @@ pub fn loopback(opt: Options, shot_dir: str) -> () needs { std.sys.Host, linux_a
 }
 
 /// Wireless proof: WPP over TCP, then the same AAP loopback. No car radio required.
-pub fn wireless_proof(opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11 } fails { Error } {
+pub fn wireless_proof(opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
     let bound = linux_auto.link.listen(0) ?? { fail Error { code: 10 } }
     let client = linux_auto.link.connect("127.0.0.1", bound.1) ?? { fail Error { code: 10 } }
     let accepted = linux_auto.link.accept(bound.0) ?? { fail Error { code: 10 } }

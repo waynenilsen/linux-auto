@@ -8,6 +8,7 @@ pub struct Error {
 /// Injects head-unit touch, hardware keys, and rotary events into the virtual monitor.
 /// The car surface is touch-only. No on-screen keyboard is opened.
 pub struct Sink {
+    pub kind: linux_auto.backend.Kind
     pub open: bool
     pub track: linux_auto.mapping.TouchTrack
     pub button_down: bool
@@ -18,55 +19,93 @@ pub struct Sink {
     pub last_scroll_y: u32
 }
 
-pub fn open(display: str, touch_w: u32, touch_h: u32, mon_w: u32, mon_h: u32) -> Sink needs { linux_auto.native.X11 } fails { Error } {
+pub fn open(kind: linux_auto.backend.Kind, display: str, touch_w: u32, touch_h: u32, mon_w: u32, mon_h: u32) -> Sink needs { linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
     let name = std.bytes.of_str(display)
+    let tw = if touch_w == 0 { mon_w } else { touch_w }
+    let th = if touch_h == 0 { mon_h } else { touch_h }
+    if kind is .Wayland {
+        if linux_auto.native.Wayland.wayland_open(name.view_of(), tw.to_i32(), th.to_i32()) != 0 {
+            fail Error { code: 1 }
+        }
+        return Sink {
+            kind: .Wayland,
+            open: true,
+            track: linux_auto.mapping.TouchTrack.new(),
+            button_down: false,
+            touch_w: tw, touch_h: th, mon_w: tw, mon_h: th,
+            last_scroll_y: 0,
+        }
+    }
     if linux_auto.native.X11.x11_open(name.view_of()) != 0 { fail Error { code: 1 } }
     let w = linux_auto.native.X11.x11_width()
     let h = linux_auto.native.X11.x11_height()
     Sink {
+        kind: .X11,
         open: true,
         track: linux_auto.mapping.TouchTrack.new(),
         button_down: false,
-        touch_w: if touch_w == 0 { mon_w } else { touch_w },
-        touch_h: if touch_h == 0 { mon_h } else { touch_h },
+        touch_w: tw,
+        touch_h: th,
         mon_w: if w > 0 { w.to_u32() } else { mon_w },
         mon_h: if h > 0 { h.to_u32() } else { mon_h },
         last_scroll_y: 0,
     }
 }
 
-pub fn Sink.close(mut s: Sink) needs { linux_auto.native.X11 } {
+pub fn Sink.close(mut s: Sink) needs { linux_auto.native.X11, linux_auto.native.Wayland } {
     if s.open {
-        if s.button_down { let _ = linux_auto.native.X11.x11_button(1, 0) }
-        linux_auto.native.X11.x11_close()
+        if s.button_down { Sink.release(mut s) }
+        if s.kind is .Wayland { linux_auto.native.Wayland.wayland_close() } else { linux_auto.native.X11.x11_close() }
         s.open = false
         s.button_down = false
     }
 }
 
-fn Sink.press(mut s: Sink) needs { linux_auto.native.X11 } {
+fn Sink.press(mut s: Sink) needs { linux_auto.native.X11, linux_auto.native.Wayland } {
     if !s.button_down {
-        let _ = linux_auto.native.X11.x11_button(1, 1)
+        if s.kind is .Wayland {
+            let _ = linux_auto.native.Wayland.wayland_button(1, 1)
+        } else {
+            let _ = linux_auto.native.X11.x11_button(1, 1)
+        }
         s.button_down = true
     }
 }
 
-fn Sink.release(mut s: Sink) needs { linux_auto.native.X11 } {
+fn Sink.release(mut s: Sink) needs { linux_auto.native.X11, linux_auto.native.Wayland } {
     if s.button_down {
-        let _ = linux_auto.native.X11.x11_button(1, 0)
+        if s.kind is .Wayland {
+            let _ = linux_auto.native.Wayland.wayland_button(1, 0)
+        } else {
+            let _ = linux_auto.native.X11.x11_button(1, 0)
+        }
         s.button_down = false
     }
 }
 
-fn Sink.move_to(s: Sink, x: u32, y: u32) needs { linux_auto.native.X11 } {
+fn Sink.move_to(s: Sink, x: u32, y: u32) needs { linux_auto.native.X11, linux_auto.native.Wayland } {
+    if s.kind is .Wayland {
+        // Absolute motion uses AAP/video extent so fractional scale is applied by the compositor.
+        let mapped = linux_auto.mapping.touch_to_monitor(x, y, s.touch_w, s.touch_h, s.touch_w, s.touch_h)
+        let _ = linux_auto.native.Wayland.wayland_motion(mapped.0.to_i32(), mapped.1.to_i32())
+        return
+    }
     let mapped = linux_auto.mapping.touch_to_monitor(x, y, s.touch_w, s.touch_h, s.mon_w, s.mon_h)
     let _ = linux_auto.native.X11.x11_motion(mapped.0.to_i32(), mapped.1.to_i32())
 }
 
+fn Sink.wheel(s: Sink, dir: i32) needs { linux_auto.native.X11, linux_auto.native.Wayland } {
+    if s.kind is .Wayland {
+        let _ = linux_auto.native.Wayland.wayland_wheel(dir)
+    } else {
+        let _ = linux_auto.native.X11.x11_wheel(dir)
+    }
+}
+
 /// Apply one AAP touch sample. Tap and hold keep the button down. A horizontal
 /// drag keeps the button down and moves the pointer. A vertical scroll releases
-/// the button and emits wheel detents so XFCE lists scroll instead of dragging.
-pub fn Sink.touch(mut s: Sink, action: u32, x: u32, y: u32, now_ms: u64) -> linux_auto.mapping.Gesture needs { linux_auto.native.X11 } {
+/// the button and emits wheel detents so lists scroll instead of dragging.
+pub fn Sink.touch(mut s: Sink, action: u32, x: u32, y: u32, now_ms: u64) -> linux_auto.mapping.Gesture needs { linux_auto.native.X11, linux_auto.native.Wayland } {
     let gesture = linux_auto.mapping.TouchTrack.sample(mut s.track, action, x, y, now_ms)
     if action == linux_auto.ids.ACTION_DOWN {
         Sink.move_to(s, x, y)
@@ -82,7 +121,7 @@ pub fn Sink.touch(mut s: Sink, action: u32, x: u32, y: u32, now_ms: u64) -> linu
         let dir = if detents < 0 { -1 } else { 1 }
         let i: i32 = 0
         while i < n {
-            let _ = linux_auto.native.X11.x11_wheel(dir)
+            Sink.wheel(s, dir)
             i += 1
         }
         if n > 0 { s.last_scroll_y = y }
@@ -101,24 +140,32 @@ pub fn Sink.touch(mut s: Sink, action: u32, x: u32, y: u32, now_ms: u64) -> linu
     gesture
 }
 
-pub fn Sink.key(s: Sink, code: u32, down: bool) needs { linux_auto.native.X11 } {
-    let _ = s
+pub fn Sink.key(s: Sink, code: u32, down: bool) needs { linux_auto.native.X11, linux_auto.native.Wayland } {
+    if s.kind is .Wayland {
+        let evdev = linux_auto.mapping.android_to_evdev(code)
+        if evdev == 0 { return }
+        let _ = linux_auto.native.Wayland.wayland_key(evdev.to_i32(), if down { 1 } else { 0 })
+        return
+    }
     let keysym = linux_auto.mapping.android_to_keysym(code)
     if keysym == 0 { return }
     let _ = linux_auto.native.X11.x11_keysym(keysym.to_i32(), if down { 1 } else { 0 })
 }
 
-pub fn Sink.rotary(s: Sink, delta: i32) needs { linux_auto.native.X11 } {
-    let _ = s
+pub fn Sink.rotary(s: Sink, delta: i32) needs { linux_auto.native.X11, linux_auto.native.Wayland } {
     let n = if delta < 0 { 0 - delta } else { delta }
     let dir = if delta < 0 { -1 } else { 1 }
     let i: i32 = 0
     while i < n {
-        let _ = linux_auto.native.X11.x11_wheel(dir)
+        Sink.wheel(s, dir)
         i += 1
     }
 }
 
-pub fn pointer() -> (i32, i32, i32) needs { linux_auto.native.X11 } {
-    (linux_auto.native.X11.x11_pointer_x(), linux_auto.native.X11.x11_pointer_y(), linux_auto.native.X11.x11_button_down())
+pub fn Sink.pointer(s: Sink) -> (i32, i32, i32) needs { linux_auto.native.X11, linux_auto.native.Wayland } {
+    if s.kind is .Wayland {
+        (linux_auto.native.Wayland.wayland_pointer_x(), linux_auto.native.Wayland.wayland_pointer_y(), linux_auto.native.Wayland.wayland_button_down())
+    } else {
+        (linux_auto.native.X11.x11_pointer_x(), linux_auto.native.X11.x11_pointer_y(), linux_auto.native.X11.x11_button_down())
+    }
 }
