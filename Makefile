@@ -1,6 +1,6 @@
 # Build the linux-auto CLI, the C ABI libraries, examples, and the FFI test.
-# Blood 0.0.21 refuses `--emit staticlib` when package.blood lists -l flags, so
-# the static archive is produced from a libs-free copy of the manifest.
+# Blood 0.0.22 refuses `--emit staticlib` when package.blood lists -l flags, so
+# the static archive is produced from a libs-free copy of the root manifest.
 
 PREFIX ?= /usr/local
 VERSION ?= 0.1.0
