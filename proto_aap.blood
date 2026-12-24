@@ -1,0 +1,557 @@
+namespace linux_auto.proto_aap
+
+pub fn opts() -> proto.Options { proto.Options.standard() }
+
+pub struct DiscoveryRequest {
+    pub label: str
+    pub device_name: str
+    pub instance_id: str
+}
+
+pub fn encode_discovery_request(req: DiscoveryRequest) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.string(4, req.label)
+    w.string(5, req.device_name)
+    if !req.instance_id.is_empty() {
+        let inner = proto.Writer.new()
+        inner.string(1, req.instance_id)
+        w.message(6, inner.view_of())
+    }
+    w.finish()
+}
+
+pub fn decode_discovery_request(data: [u8]) -> DiscoveryRequest fails { proto.Error } {
+    let req = DiscoveryRequest { label: "", device_name: "", instance_id: "" }
+    let r = proto.Reader.new(data, opts())?
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            4 => req.label = r.string(data, f)?,
+            5 => req.device_name = r.string(data, f)?,
+            6 => {
+                let sub = r.child(data, f)?
+                while sub.next(data)? is .Some(sf) {
+                    if sf.number() == 1 { req.instance_id = sub.string(data, sf)? }
+                }
+            },
+            _ => (),
+        }
+    }
+    req
+}
+
+pub struct VideoConfig {
+    pub resolution: u32
+    pub frame_rate: u32
+    pub density: u32
+}
+
+pub struct AudioConfig {
+    pub sample_rate: u32
+    pub bits: u32
+    pub channels: u32
+}
+
+pub struct TouchScreen {
+    pub width: i32
+    pub height: i32
+}
+
+@derive(Copy, Eq)
+pub enum ServiceKind {
+    Unknown
+    Sensor
+    Video
+    Audio
+    Input
+}
+
+pub struct ServiceInfo {
+    pub id: i32
+    pub kind: ServiceKind
+    pub video: Vec<VideoConfig>
+    pub audio: Vec<AudioConfig>
+    pub audio_type: i32
+    pub codec: i32
+    pub touch: Vec<TouchScreen>
+    pub keys: Vec<i32>
+}
+
+pub struct DiscoveryResponse {
+    pub services: Vec<ServiceInfo>
+    pub display_name: str
+    pub make: str
+    pub model: str
+}
+
+fn decode_video_config(data: [u8], mut r: proto.Reader) -> VideoConfig fails { proto.Error } {
+    let cfg = VideoConfig { resolution: 2, frame_rate: 2, density: 160 }
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => cfg.resolution = r.uint32(data, f)?,
+            2 => cfg.frame_rate = r.uint32(data, f)?,
+            5 => cfg.density = r.uint32(data, f)?,
+            _ => (),
+        }
+    }
+    cfg
+}
+
+fn decode_audio_config(data: [u8], mut r: proto.Reader) -> AudioConfig fails { proto.Error } {
+    let cfg = AudioConfig { sample_rate: 48000, bits: 16, channels: 2 }
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => cfg.sample_rate = r.uint32(data, f)?,
+            2 => cfg.bits = r.uint32(data, f)?,
+            3 => cfg.channels = r.uint32(data, f)?,
+            _ => (),
+        }
+    }
+    cfg
+}
+
+fn decode_touch(data: [u8], mut r: proto.Reader) -> TouchScreen fails { proto.Error } {
+    let t = TouchScreen { width: 0, height: 0 }
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => t.width = r.int32(data, f)?,
+            2 => t.height = r.int32(data, f)?,
+            _ => (),
+        }
+    }
+    t
+}
+
+fn decode_service(data: [u8], mut r: proto.Reader) -> ServiceInfo fails { proto.Error } {
+    let s = ServiceInfo {
+        id: 0,
+        kind: .Unknown,
+        video: [],
+        audio: [],
+        audio_type: 0,
+        codec: 0,
+        touch: [],
+        keys: [],
+    }
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => s.id = r.int32(data, f)?,
+            2 => s.kind = .Sensor,
+            3 => {
+                s.kind = .Video
+                let sub = r.child(data, f)?
+                // Could be video or audio; inspect nested fields after a first pass copy.
+                let payload = f.payload(data)
+                let probe = proto.Reader.new(payload, opts())?
+                let saw_video = false
+                let saw_audio = false
+                while probe.next(payload)? is .Some(pf) {
+                    if pf.number() == 4 { saw_video = true }
+                    if pf.number() == 3 { saw_audio = true }
+                    if pf.number() == 2 { s.audio_type = probe.int32(payload, pf)? }
+                    if pf.number() == 1 { s.codec = probe.enum_i32(payload, pf)? }
+                }
+                if saw_video { s.kind = .Video } else if saw_audio || s.audio_type != 0 { s.kind = .Audio }
+                let sub2 = proto.Reader.new(payload, opts())?
+                while sub2.next(payload)? is .Some(pf) {
+                    match pf.number() {
+                        3 => {
+                            let ar = sub2.child(payload, pf)?
+                            s.audio.push(decode_audio_config(payload, mut ar)?)
+                        },
+                        4 => {
+                            let vr = sub2.child(payload, pf)?
+                            s.video.push(decode_video_config(payload, mut vr)?)
+                        },
+                        _ => (),
+                    }
+                }
+                let _ = sub
+            },
+            4 => {
+                s.kind = .Input
+                let payload = f.payload(data)
+                let sub = proto.Reader.new(payload, opts())?
+                while sub.next(payload)? is .Some(pf) {
+                    match pf.number() {
+                        1 => sub.read_repeated_int32(payload, pf, mut s.keys)?,
+                        2 => {
+                            let tr = sub.child(payload, pf)?
+                            s.touch.push(decode_touch(payload, mut tr)?)
+                        },
+                        _ => (),
+                    }
+                }
+            },
+            _ => (),
+        }
+    }
+    s
+}
+
+pub fn decode_discovery_response(data: [u8]) -> DiscoveryResponse fails { proto.Error } {
+    let resp = DiscoveryResponse { services: [], display_name: "", make: "", model: "" }
+    let r = proto.Reader.new(data, opts())?
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => {
+                let sub = r.child(data, f)?
+                resp.services.push(decode_service(data, mut sub)?)
+            },
+            2 => resp.make = r.string(data, f)?,
+            3 => resp.model = r.string(data, f)?,
+            14 => resp.display_name = r.string(data, f)?,
+            _ => (),
+        }
+    }
+    resp
+}
+
+pub fn encode_video_config(cfg: VideoConfig) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.present_uint32(1, cfg.resolution)
+    w.present_uint32(2, cfg.frame_rate)
+    w.present_uint32(5, cfg.density)
+    w.finish()
+}
+
+pub fn encode_audio_config(cfg: AudioConfig) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.present_uint32(1, cfg.sample_rate)
+    w.present_uint32(2, cfg.bits)
+    w.present_uint32(3, cfg.channels)
+    w.finish()
+}
+
+pub fn encode_service(s: ServiceInfo) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.present_int32(1, s.id)
+    match s.kind {
+        .Sensor => {
+            let inner = proto.Writer.new()
+            w.message(2, inner.view_of())
+        },
+        .Video => {
+            let inner = proto.Writer.new()
+            inner.present_enum_i32(1, linux_auto.ids.CODEC_H264_BP)
+            for cfg in s.video {
+                inner.message(4, encode_video_config(cfg).view_of())
+            }
+            w.message(3, inner.view_of())
+        },
+        .Audio => {
+            let inner = proto.Writer.new()
+            inner.present_enum_i32(1, linux_auto.ids.CODEC_PCM)
+            inner.present_enum_i32(2, s.audio_type)
+            for cfg in s.audio {
+                inner.message(3, encode_audio_config(cfg).view_of())
+            }
+            w.message(3, inner.view_of())
+        },
+        .Input => {
+            let inner = proto.Writer.new()
+            inner.packed_int32(1, s.keys.view_of())
+            for t in s.touch {
+                let tw = proto.Writer.new()
+                tw.present_int32(1, t.width)
+                tw.present_int32(2, t.height)
+                inner.message(2, tw.view_of())
+            }
+            w.message(4, inner.view_of())
+        },
+        .Unknown => (),
+    }
+    w.finish()
+}
+
+pub fn encode_discovery_response(resp: DiscoveryResponse) -> Vec<u8> {
+    let w = proto.Writer.new()
+    for s in resp.services {
+        w.message(1, encode_service(s).view_of())
+    }
+    if !resp.make.is_empty() { w.string(2, resp.make) }
+    if !resp.model.is_empty() { w.string(3, resp.model) }
+    if !resp.display_name.is_empty() { w.string(14, resp.display_name) }
+    w.finish()
+}
+
+pub fn encode_channel_open(priority: i32, service_id: i32) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.sint32(1, priority)
+    w.int32(2, service_id)
+    w.finish()
+}
+
+pub fn decode_channel_open_status(data: [u8]) -> i32 fails { proto.Error } {
+    let status: i32 = 0
+    let r = proto.Reader.new(data, opts())?
+    while r.next(data)? is .Some(f) {
+        if f.number() == 1 { status = r.int32(data, f)? }
+    }
+    status
+}
+
+pub fn encode_channel_open_ok() -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.present_int32(1, 0)
+    w.finish()
+}
+
+pub fn encode_auth(status: i32) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.present_int32(1, status)
+    w.finish()
+}
+
+pub fn decode_auth(data: [u8]) -> i32 fails { proto.Error } {
+    let status: i32 = 0
+    if data.len() == 0 { return 0 }
+    let r = proto.Reader.new(data, opts())?
+    while r.next(data)? is .Some(f) {
+        if f.number() == 1 { status = r.int32(data, f)? }
+    }
+    status
+}
+
+pub fn encode_setup(codec: i32) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.enum_i32(1, codec)
+    w.finish()
+}
+
+pub struct MediaConfig {
+    pub status: i32
+    pub max_unacked: u32
+    pub indices: Vec<u32>
+}
+
+pub fn encode_media_config(cfg: MediaConfig) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.present_enum_i32(1, cfg.status)
+    w.present_uint32(2, cfg.max_unacked)
+    for i in cfg.indices { w.uint32(3, i) }
+    w.finish()
+}
+
+pub fn decode_media_config(data: [u8]) -> MediaConfig fails { proto.Error } {
+    let cfg = MediaConfig { status: 2, max_unacked: 1, indices: [] }
+    let r = proto.Reader.new(data, opts())?
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => cfg.status = r.enum_i32(data, f)?,
+            2 => cfg.max_unacked = r.uint32(data, f)?,
+            3 => r.read_repeated_uint32(data, f, mut cfg.indices)?,
+            _ => (),
+        }
+    }
+    if cfg.max_unacked == 0 { cfg.max_unacked = 1 }
+    cfg
+}
+
+pub fn encode_start(session: i32, config: u32) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.present_int32(1, session)
+    w.present_uint32(2, config)
+    w.finish()
+}
+
+pub fn encode_ack(session: i32, count: u32) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.present_int32(1, session)
+    w.present_uint32(2, count)
+    w.finish()
+}
+
+pub fn decode_ack_count(data: [u8]) -> u32 fails { proto.Error } {
+    let n: u32 = 1
+    let stamps: u32 = 0
+    let r = proto.Reader.new(data, opts())?
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            2 => n = r.uint32(data, f)?,
+            3 => stamps += 1,
+            _ => (),
+        }
+    }
+    if stamps > 0 { stamps } else if n == 0 { 1 } else { n }
+}
+
+pub fn encode_ping(ts: i64) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.int64(1, ts)
+    w.finish()
+}
+
+pub fn decode_ping(data: [u8]) -> i64 fails { proto.Error } {
+    let ts: i64 = 0
+    let r = proto.Reader.new(data, opts())?
+    while r.next(data)? is .Some(f) {
+        if f.number() == 1 { ts = r.int64(data, f)? }
+    }
+    ts
+}
+
+pub struct TouchPointer {
+    pub x: u32
+    pub y: u32
+    pub id: u32
+}
+
+pub struct InputReport {
+    pub timestamp: u64
+    pub action: u32
+    pub pointers: Vec<TouchPointer>
+    pub keycode: u32
+    pub key_down: bool
+    pub has_touch: bool
+    pub has_key: bool
+    pub rotary: i32
+    pub has_rotary: bool
+}
+
+fn decode_pointer(data: [u8], mut r: proto.Reader) -> TouchPointer fails { proto.Error } {
+    let p = TouchPointer { x: 0, y: 0, id: 0 }
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => p.x = r.uint32(data, f)?,
+            2 => p.y = r.uint32(data, f)?,
+            3 => p.id = r.uint32(data, f)?,
+            _ => (),
+        }
+    }
+    p
+}
+
+pub fn decode_input(data: [u8]) -> InputReport fails { proto.Error } {
+    let ev = InputReport {
+        timestamp: 0, action: 0, pointers: [], keycode: 0, key_down: false,
+        has_touch: false, has_key: false, rotary: 0, has_rotary: false,
+    }
+    let r = proto.Reader.new(data, opts())?
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => ev.timestamp = r.uint64(data, f)?,
+            3 => {
+                ev.has_touch = true
+                let payload = f.payload(data)
+                let sub = proto.Reader.new(payload, opts())?
+                while sub.next(payload)? is .Some(sf) {
+                    match sf.number() {
+                        1 => {
+                            let pr = sub.child(payload, sf)?
+                            ev.pointers.push(decode_pointer(payload, mut pr)?)
+                        },
+                        3 => ev.action = sub.uint32(payload, sf)?,
+                        _ => (),
+                    }
+                }
+            },
+            4 => {
+                ev.has_key = true
+                let payload = f.payload(data)
+                let sub = proto.Reader.new(payload, opts())?
+                while sub.next(payload)? is .Some(sf) {
+                    if sf.number() == 1 {
+                        let kr = sub.child(payload, sf)?
+                        while kr.next(payload)? is .Some(kf) {
+                            match kf.number() {
+                                1 => ev.keycode = kr.uint32(payload, kf)?,
+                                2 => ev.key_down = kr.bool(payload, kf)?,
+                                _ => (),
+                            }
+                        }
+                    }
+                }
+            },
+            6 => {
+                ev.has_rotary = true
+                let payload = f.payload(data)
+                let sub = proto.Reader.new(payload, opts())?
+                while sub.next(payload)? is .Some(sf) {
+                    if sf.number() == 1 {
+                        let rr = sub.child(payload, sf)?
+                        while rr.next(payload)? is .Some(rf) {
+                            if rf.number() == 2 { ev.rotary = rr.int32(payload, rf)? }
+                        }
+                    }
+                }
+            },
+            _ => (),
+        }
+    }
+    ev
+}
+
+pub fn encode_touch(x: u32, y: u32, action: u32) -> Vec<u8> {
+    let ptr = proto.Writer.new()
+    ptr.present_uint32(1, x)
+    ptr.present_uint32(2, y)
+    ptr.present_uint32(3, 0)
+    let touch = proto.Writer.new()
+    touch.message(1, ptr.view_of())
+    touch.present_uint32(2, 0)
+    touch.present_uint32(3, action)
+    let w = proto.Writer.new()
+    w.present_uint64(1, 1)
+    w.message(3, touch.view_of())
+    w.finish()
+}
+
+pub fn encode_key_binding() -> Vec<u8> {
+    let w = proto.Writer.new()
+    let keys: Vec<i32> = [3, 4, 19, 20, 21, 22, 23, 66, 85, 87, 88]
+    w.packed_int32(1, keys.view_of())
+    w.finish()
+}
+
+pub fn encode_key(code: u32, down: bool) -> Vec<u8> {
+    let key = proto.Writer.new()
+    key.present_uint32(1, code)
+    key.present_bool(2, down)
+    let ev = proto.Writer.new()
+    ev.message(1, key.view_of())
+    let w = proto.Writer.new()
+    w.message(4, ev.view_of())
+    w.finish()
+}
+
+pub fn encode_sensor_request(kind: i32) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.enum_i32(1, kind)
+    w.int64(2, 1000000)
+    w.finish()
+}
+
+pub fn decode_sensor_type(data: [u8]) -> i32 fails { proto.Error } {
+    let t: i32 = 0
+    let r = proto.Reader.new(data, opts())?
+    while r.next(data)? is .Some(f) {
+        if f.number() == 1 { t = r.enum_i32(data, f)? }
+    }
+    t
+}
+
+pub fn encode_sensor_ok() -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.present_int32(1, 0)
+    w.finish()
+}
+
+pub fn encode_sensor_batch_night() -> Vec<u8> {
+    // SensorBatch.night_mode_data = field 13 typically; AARE SensorBatch night is later.
+    // Keep a minimal empty batch so the head unit sees a reply.
+    let w = proto.Writer.new()
+    w.finish()
+}
+
+pub fn encode_focus_request() -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.enum_i32(2, linux_auto.ids.VIDEO_FOCUS_PROJECTED)
+    w.finish()
+}
+
+pub fn media_timestamp_body(ts_us: u64, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(8 + payload.len())
+    out.push_u64_be(ts_us)
+    out.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move out)
+}

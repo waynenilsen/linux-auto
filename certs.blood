@@ -1,0 +1,41 @@
+namespace linux_auto.certs
+
+pub struct Identity {
+    pub cert_pem: Vec<u8>
+    pub key_pem: Vec<u8>
+}
+
+pub fn load(cert_path: str, key_path: str) -> Identity needs { std.sys.Fs } fails { std.sys.IoError } {
+    Identity {
+        cert_pem: std.sys.Fs.read(cert_path)?,
+        key_pem: std.sys.Fs.read(key_path)?,
+    }
+}
+
+fn run_ok(program: str, move args: Vec<str>) -> () needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    cmd.args = args
+    cmd.stdout = .Null
+    cmd.stderr = .Capture
+    let _ = std.sys.Process.run(cmd)?
+}
+
+/// Write a self-signed RSA certificate the phone can present as the TLS server.
+pub fn generate(dir: str, cn: str) -> Identity needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all(dir)?
+    let cert = std.path.join(dir, "phone-cert.pem")
+    let key = std.path.join(dir, "phone-key.pem")
+    let subj = "/CN=$cn"
+    run_ok("openssl", move [
+        "req", "-x509", "-newkey", "rsa:2048", "-sha256", "-days", "3650", "-nodes",
+        "-subj", subj, "-keyout", key.clone(), "-out", cert.clone(),
+    ])?
+    load(cert, key)?
+}
+
+pub fn ensure(cert_path: str, key_path: str, dir: str) -> Identity needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    if std.sys.Fs.exists(cert_path)? && std.sys.Fs.exists(key_path)? {
+        return load(cert_path, key_path)?
+    }
+    generate(dir, "linux-auto")?
+}

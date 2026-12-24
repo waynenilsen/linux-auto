@@ -1,0 +1,133 @@
+namespace linux_auto
+
+fn say(text: str) needs { std.sys.Stdio } {
+    let line = "$text\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line).view_of()) ?? ()
+}
+
+fn usage() needs { std.sys.Stdio } {
+    say("linux-auto — Android Auto phone for Linux, written in Blood")
+    say("usage:")
+    say("  linux-auto listen [--port 5277] [--no-display]")
+    say("  linux-auto connect --host IP [--port 5277] [--no-display]")
+    say("  linux-auto usb [--mode auto|accessory|gadget] [--no-display]")
+    say("  linux-auto usb-status")
+    say("  linux-auto wireless --bt AA:BB:CC:DD:EE:FF [--channel 1]")
+    say("  linux-auto wireless-proof")
+    say("  linux-auto wired-proof")
+    say("  linux-auto loopback [--no-display] [--shots DIR]")
+    say("  linux-auto demo [--shots DIR]")
+    say("  linux-auto hu-sim [--host 127.0.0.1] [--port 5277]")
+    say("Desktop head units connect to the phone on TCP 5277. For ADB:")
+    say("  adb forward tcp:5277 tcp:5277")
+}
+
+fn arg_value(args: Vec<str>, name: str) -> str {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == name { return args[i + 1].clone() }
+        i += 1
+    }
+    ""
+}
+
+fn has_flag(args: Vec<str>, name: str) -> bool {
+    for a in args {
+        if a == name { return true }
+    }
+    false
+}
+
+fn parse_port(text: str, fallback: u16) -> u16 {
+    if text.is_empty() { return fallback }
+    let n = std.num.parse_u64(text) ?? fallback.to_u64()
+    if n > 65535 { fallback } else { n.to_u16() }
+}
+
+fn options_from(args: Vec<str>) -> linux_auto.daemon.Options {
+    let opt = linux_auto.daemon.Options.defaults()
+    opt.display = !has_flag(args, "--no-display")
+    let cert = arg_value(args, "--cert")
+    let key = arg_value(args, "--key")
+    if !cert.is_empty() { opt.cert = cert }
+    if !key.is_empty() { opt.key = key }
+    let dir = arg_value(args, "--cert-dir")
+    if !dir.is_empty() { opt.cert_dir = dir }
+    opt
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Usb } {
+        let args = std.os.args()
+        if args.len() == 0 {
+            usage()
+            return 1
+        }
+        let cmd = args[0].clone()
+        if cmd == "help" || cmd == "--help" || cmd == "-h" {
+            usage()
+            return 0
+        }
+        let opt = options_from(args)
+        let result = try {
+            if cmd == "listen" {
+                let port = parse_port(arg_value(args, "--port"), 5277)
+                linux_auto.daemon.serve_tcp(port, opt)?
+            } else if cmd == "connect" {
+                let host = arg_value(args, "--host")
+                if host.is_empty() { fail linux_auto.daemon.Error { code: 20 } }
+                let port = parse_port(arg_value(args, "--port"), 5277)
+                linux_auto.daemon.connect_tcp(host, port, opt)?
+            } else if cmd == "usb" {
+                let mode_s = arg_value(args, "--mode")
+                let mode = if mode_s == "accessory" { linux_auto.usb.MODE_ACCESSORY } else if mode_s == "gadget" { linux_auto.usb.MODE_GADGET } else { linux_auto.usb.MODE_AUTO }
+                linux_auto.daemon.serve_usb(mode, opt)?
+            } else if cmd == "usb-status" {
+                let st = linux_auto.usb.status()
+                say("udc=${st.udc}")
+                say("accessory=${st.accessory}")
+                if !st.udc && !st.accessory {
+                    say("no USB device controller and no /dev/usb_accessory; wired AOA needs a peripheral-mode UDC")
+                }
+            } else if cmd == "wireless" {
+                let bt = arg_value(args, "--bt")
+                if bt.is_empty() { fail linux_auto.daemon.Error { code: 21 } }
+                let ch_s = arg_value(args, "--channel")
+                let ch = if ch_s.is_empty() { 1 } else { (std.num.parse_u64(ch_s) ?? 1).to_i32() }
+                linux_auto.daemon.serve_wireless(bt, ch, opt)?
+            } else if cmd == "wireless-proof" {
+                let proof = opt
+                proof.display = false
+                linux_auto.daemon.wireless_proof(proof)?
+            } else if cmd == "wired-proof" {
+                linux_auto.daemon.wired_proof()?
+            } else if cmd == "loopback" {
+                let shots = arg_value(args, "--shots")
+                linux_auto.daemon.loopback(opt, shots)?
+            } else if cmd == "demo" {
+                let shots = arg_value(args, "--shots")
+                let dir = if shots.is_empty() { "/opt/cursor/artifacts" } else { shots }
+                let demo = opt
+                demo.display = true
+                demo.width = 1280
+                demo.height = 720
+                linux_auto.daemon.loopback(demo, dir)?
+            } else if cmd == "hu-sim" {
+                let host = arg_value(args, "--host")
+                let port = parse_port(arg_value(args, "--port"), 5277)
+                let target = if host.is_empty() { "127.0.0.1" } else { host }
+                linux_auto.daemon.hu_sim(target, port, 1280, 720, 160, "/tmp/linux-auto-certs")?
+            } else {
+                usage()
+                return 1
+            }
+            0
+        } catch {
+            linux_auto.daemon.Error { code } => {
+                say("error $code")
+                1
+            },
+        }
+        result
+    }
+}

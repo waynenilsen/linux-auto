@@ -1,0 +1,276 @@
+namespace linux_auto.display
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+/// A virtual X11 monitor running a touch-oriented XFCE session.
+/// Child slots are owned here and released by `Screen.stop`.
+pub struct Screen {
+    pub display: str
+    pub width: u32
+    pub height: u32
+    pub dpi: u32
+    pub root: str
+    pub bus: str
+    pub env: Vec<str>
+    pub slots: Vec<i32>
+}
+
+fn sleep_ms(ms: i64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(ms))
+}
+
+fn display_taken(n: u32) -> bool needs { std.sys.Fs } {
+    let sock = "/tmp/.X11-unix/X$n"
+    std.sys.Fs.exists(sock) ?? false
+}
+
+fn pick_display() -> (u32, str) needs { std.sys.Fs } {
+    let n: u32 = 90
+    while n < 120 {
+        if !display_taken(n) { return (n, ":$n") }
+        n += 1
+    }
+    (90, ":90")
+}
+
+fn write_text(path: str, text: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, text)?
+}
+
+fn xfce_xml_dir(root: str) -> str {
+    std.path.join(root, "config/xfce4/xfconf/xfce-perchannel-xml")
+}
+
+/// Touch-oriented XFCE profile: large type, large panel, touchscreen mode.
+/// No on-screen keyboard is configured or launched. The laptop keyboard stays
+/// on the primary display; the car screen is touch only.
+fn write_profile(root: str, dpi: u32) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let xml = xfce_xml_dir(root)
+    std.sys.Fs.make_dir_all(xml)?
+    std.sys.Fs.make_dir_all(std.path.join(root, "cache"))?
+    std.sys.Fs.make_dir_all(std.path.join(root, "data"))?
+    std.sys.Fs.make_dir_all(std.path.join(root, "runtime"))?
+    let dpi_s = "$dpi"
+    write_text(std.path.join(xml, "xsettings.xml"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<channel name=\"xsettings\" version=\"1.0\">
+  <property name=\"Gtk\" type=\"empty\">
+    <property name=\"TouchscreenMode\" type=\"bool\" value=\"true\"/>
+    <property name=\"FontName\" type=\"string\" value=\"Sans 14\"/>
+    <property name=\"MonospaceFontName\" type=\"string\" value=\"Monospace 13\"/>
+    <property name=\"ButtonImages\" type=\"bool\" value=\"true\"/>
+    <property name=\"MenuImages\" type=\"bool\" value=\"true\"/>
+  </property>
+  <property name=\"Xft\" type=\"empty\">
+    <property name=\"DPI\" type=\"int\" value=\"$dpi_s\"/>
+    <property name=\"Antialias\" type=\"int\" value=\"1\"/>
+  </property>
+  <property name=\"Net\" type=\"empty\">
+    <property name=\"ThemeName\" type=\"string\" value=\"Adwaita\"/>
+    <property name=\"IconThemeName\" type=\"string\" value=\"Adwaita\"/>
+  </property>
+</channel>
+")?
+    write_text(std.path.join(xml, "xfwm4.xml"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<channel name=\"xfwm4\" version=\"1.0\">
+  <property name=\"general\" type=\"empty\">
+    <property name=\"theme\" type=\"string\" value=\"Default-xhdpi\"/>
+    <property name=\"title_font\" type=\"string\" value=\"Sans Bold 14\"/>
+    <property name=\"button_layout\" type=\"string\" value=\"O|HMC\"/>
+    <property name=\"easy_click\" type=\"string\" value=\"Super\"/>
+    <property name=\"borderless_maximize\" type=\"bool\" value=\"false\"/>
+    <property name=\"click_to_focus\" type=\"bool\" value=\"true\"/>
+    <property name=\"focus_delay\" type=\"int\" value=\"150\"/>
+    <property name=\"raise_delay\" type=\"int\" value=\"150\"/>
+    <property name=\"snap_width\" type=\"int\" value=\"16\"/>
+    <property name=\"wrap_windows\" type=\"bool\" value=\"false\"/>
+  </property>
+</channel>
+")?
+    write_text(std.path.join(xml, "xfce4-panel.xml"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<channel name=\"xfce4-panel\" version=\"1.0\">
+  <property name=\"panels\" type=\"array\">
+    <value type=\"int\" value=\"1\"/>
+    <property name=\"panel-1\" type=\"empty\">
+      <property name=\"position\" type=\"string\" value=\"p=6;x=0;y=0\"/>
+      <property name=\"length\" type=\"uint\" value=\"100\"/>
+      <property name=\"position-locked\" type=\"bool\" value=\"true\"/>
+      <property name=\"size\" type=\"uint\" value=\"56\"/>
+      <property name=\"icon-size\" type=\"uint\" value=\"40\"/>
+      <property name=\"background-style\" type=\"uint\" value=\"0\"/>
+      <property name=\"plugin-ids\" type=\"array\">
+        <value type=\"int\" value=\"1\"/>
+        <value type=\"int\" value=\"2\"/>
+        <value type=\"int\" value=\"3\"/>
+      </property>
+    </property>
+  </property>
+  <property name=\"plugins\" type=\"empty\">
+    <property name=\"plugin-1\" type=\"string\" value=\"applicationsmenu\"/>
+    <property name=\"plugin-2\" type=\"string\" value=\"tasklist\"/>
+    <property name=\"plugin-3\" type=\"string\" value=\"clock\"/>
+  </property>
+</channel>
+")?
+}
+
+fn session_env(display: str, root: str, bus: str) -> Vec<str> needs { std.sys.Env } {
+    let env = linux_auto.child.base_env()
+    let env = linux_auto.child.set_env(env, "DISPLAY", display)
+    let env = linux_auto.child.set_env(env, "XDG_CONFIG_HOME", std.path.join(root, "config"))
+    let env = linux_auto.child.set_env(env, "XDG_CACHE_HOME", std.path.join(root, "cache"))
+    let env = linux_auto.child.set_env(env, "XDG_DATA_HOME", std.path.join(root, "data"))
+    let env = linux_auto.child.set_env(env, "XDG_RUNTIME_DIR", std.path.join(root, "runtime"))
+    let env = linux_auto.child.set_env(env, "XDG_CURRENT_DESKTOP", "XFCE")
+    linux_auto.child.set_env(env, "DBUS_SESSION_BUS_ADDRESS", bus)
+}
+
+fn wait_for_display(display_num: u32) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let tries: u32 = 0
+    while tries < 80 {
+        if display_taken(display_num) { return true }
+        sleep_ms(50)
+        tries += 1
+    }
+    false
+}
+
+fn start_bus() -> (i32, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, linux_auto.native.Io } fails { Error } {
+    let env = linux_auto.child.base_env()
+    let slot = linux_auto.child.spawn("dbus-daemon", ["--session", "--nofork", "--print-address=1"], env, true) ?? {
+        fail Error { code: 2 }
+    }
+    let buf = std.bytes.Bytes.new()
+    let tries: u32 = 0
+    while tries < 40 {
+        let _ = linux_auto.child.read_some(slot, mut buf) ?? 0
+        let text = buf.to_str() ?? ""
+        if text.contains("unix:") {
+            let line = text.lines()
+            if line.len() > 0 { return (slot, line[0].trim()) }
+        }
+        sleep_ms(50)
+        tries += 1
+    }
+    linux_auto.child.stop(slot)
+    fail Error { code: 3 }
+}
+
+fn xfconf(args: Vec<str>, env: Vec<str>) -> bool needs { std.sys.Process } {
+    try {
+        linux_auto.child.run_success("xfconf-query", args, env)?
+        true
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => false,
+        std.sys.Nonzero { output: _ } => false,
+    }
+}
+
+fn apply_touch_profile(env: Vec<str>, dpi: u32) -> () needs { std.sys.Process } {
+    let dpi_s = "$dpi"
+    let _ = xfconf(["-c", "xsettings", "-p", "/Gtk/TouchscreenMode", "-n", "-t", "bool", "-s", "true"], env.clone())
+    let _ = xfconf(["-c", "xsettings", "-p", "/Gtk/FontName", "-n", "-t", "string", "-s", "Sans 14"], env.clone())
+    let _ = xfconf(["-c", "xsettings", "-p", "/Xft/DPI", "-n", "-t", "int", "-s", dpi_s], env.clone())
+    let _ = xfconf(["-c", "xfwm4", "-p", "/general/title_font", "-n", "-t", "string", "-s", "Sans Bold 14"], env.clone())
+    let _ = xfconf(["-c", "xfce4-panel", "-p", "/panels/panel-1/size", "-n", "-t", "uint", "-s", "56"], env.clone())
+    let _ = xfconf(["-c", "xfce4-panel", "-p", "/panels/panel-1/icon-size", "-n", "-t", "uint", "-s", "40"], env)
+}
+
+fn spawn_one(mut screen: Screen, program: str, args: Vec<str>) -> () needs { std.sys.Env, std.sys.Fs, linux_auto.native.Io } fails { Error } {
+    let slot = linux_auto.child.spawn(program, args, screen.env.clone(), false) ?? {
+        fail Error { code: 4 }
+    }
+    screen.slots.push(slot)
+}
+
+/// Start Xvfb at `width` x `height` and a touch-oriented XFCE session on it.
+pub fn start(width: u32, height: u32, dpi: u32) -> Screen needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, linux_auto.native.Io } fails { Error } {
+    let picked = pick_display()
+    let display_num = picked.0
+    let display = picked.1
+    let root = "/tmp/linux-auto-screen-$display_num"
+    write_profile(root, dpi) ?? { fail Error { code: 1 } }
+    let mode = "${width}x${height}x24"
+    let dpi_s = "$dpi"
+    let xvfb = linux_auto.child.spawn("Xvfb", [display.clone(), "-screen", "0", mode, "-dpi", dpi_s, "-ac", "-nolisten", "tcp"], linux_auto.child.base_env(), false) ?? {
+        fail Error { code: 5 }
+    }
+    if !wait_for_display(display_num) {
+        linux_auto.child.stop(xvfb)
+        fail Error { code: 6 }
+    }
+    let bus_pair = start_bus() ?? {
+        linux_auto.child.stop(xvfb)
+        fail Error { code: 3 }
+    }
+    let env = session_env(display, root, bus_pair.1)
+    let screen = Screen {
+        display: display.clone(),
+        width, height, dpi,
+        root: root.clone(),
+        bus: bus_pair.1.clone(),
+        env: env.clone(),
+        slots: [xvfb, bus_pair.0],
+    }
+    let xfconf = "/usr/lib/x86_64-linux-gnu/xfce4/xfconf/xfconfd"
+    if std.sys.Fs.exists(xfconf) ?? false {
+        spawn_one(mut screen, xfconf, []) ?? {
+            Screen.stop(screen)
+            fail Error { code: 4 }
+        }
+    } else {
+        spawn_one(mut screen, "xfconfd", []) ?? {
+            Screen.stop(screen)
+            fail Error { code: 4 }
+        }
+    }
+    sleep_ms(200)
+    spawn_one(mut screen, "xfwm4", ["--compositor=off", "--replace"]) ?? {
+        Screen.stop(screen)
+        fail Error { code: 4 }
+    }
+    sleep_ms(200)
+    spawn_one(mut screen, "xfce4-panel", ["--disable-wm-check"]) ?? {
+        Screen.stop(screen)
+        fail Error { code: 4 }
+    }
+    spawn_one(mut screen, "xfdesktop", []) ?? ()
+    sleep_ms(400)
+    apply_touch_profile(env.clone(), dpi)
+    // A labeled window gives the touch path a visible target. No keyboard is started.
+    spawn_one(mut screen, "xfce4-terminal", [
+        "--disable-server", "--font", "Monospace 18", "--title", "linux-auto",
+        "--geometry", "42x8", "--command", "bash -c 'echo linux-auto car display; sleep 3600'",
+    ]) ?? ()
+    sleep_ms(800)
+    apply_touch_profile(env.clone(), dpi)
+    sleep_ms(400)
+    screen
+}
+
+pub fn Screen.stop(screen: Screen) needs { linux_auto.native.Io } {
+    let i = screen.slots.len()
+    while i > 0 {
+        i -= 1
+        linux_auto.child.stop(screen.slots[i])
+    }
+}
+
+/// Capture the current virtual monitor as a PNG.
+pub fn screenshot(screen: Screen, path: str) -> () needs { std.sys.Process } fails { Error } {
+    let size = "${screen.width}x${screen.height}"
+    linux_auto.child.run_success("ffmpeg", [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "x11grab", "-video_size", size, "-i", screen.display.clone(),
+        "-frames:v", "1", path.clone(),
+    ], screen.env.clone()) ?? {
+        fail Error { code: 7 }
+    }
+}
+
+pub fn Screen.panel_point(screen: Screen) -> (u32, u32) {
+    let _ = screen
+    (70, 16)
+}

@@ -1,0 +1,186 @@
+// Child-process slots for the virtual display, encoder, and audio capture.
+// argv and env are NUL-separated byte strings. An empty env inherits the parent.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define PROC_SLOTS 32
+
+typedef struct {
+    pid_t pid;
+    int out_fd;
+    int used;
+} ProcSlot;
+
+static ProcSlot slots[PROC_SLOTS];
+
+static int split_list(const uint8_t *data, size_t len, char **out, int cap) {
+    int n = 0;
+    size_t i = 0;
+    while (i < len && n + 1 < cap) {
+        size_t start = i;
+        while (i < len && data[i] != 0) i++;
+        size_t sl = i - start;
+        char *s = malloc(sl + 1);
+        if (!s) return -1;
+        memcpy(s, data + start, sl);
+        s[sl] = 0;
+        out[n++] = s;
+        if (i < len && data[i] == 0) i++;
+        if (sl == 0 && i >= len) break;
+    }
+    out[n] = NULL;
+    return n;
+}
+
+static void free_list(char **list, int n) {
+    for (int i = 0; i < n; i++) free(list[i]);
+}
+
+static int set_nonblock(int fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return -1;
+    return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+// capture: 0 none, 1 stdout pipe.
+// Returns slot id, or -1.
+int proc_spawn(const uint8_t *argv, size_t argv_len, const uint8_t *env, size_t env_len, int capture) {
+    int slot = -1;
+    for (int i = 0; i < PROC_SLOTS; i++) {
+        if (!slots[i].used) { slot = i; break; }
+    }
+    if (slot < 0 || argv_len == 0) return -1;
+
+    char *args[64];
+    char *envs[128];
+    int argc = split_list(argv, argv_len, args, 64);
+    if (argc <= 0) return -1;
+    int envc = 0;
+    if (env_len > 0) {
+        envc = split_list(env, env_len, envs, 128);
+        if (envc < 0) {
+            free_list(args, argc);
+            return -1;
+        }
+    }
+
+    int pipefd[2] = {-1, -1};
+    if (capture) {
+        if (pipe(pipefd) != 0) {
+            free_list(args, argc);
+            if (env_len > 0) free_list(envs, envc);
+            return -1;
+        }
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (capture) { close(pipefd[0]); close(pipefd[1]); }
+        free_list(args, argc);
+        if (env_len > 0) free_list(envs, envc);
+        return -1;
+    }
+    if (pid == 0) {
+        setsid();
+        if (capture) {
+            close(pipefd[0]);
+            dup2(pipefd[1], STDOUT_FILENO);
+            close(pipefd[1]);
+        }
+        int nullfd = open("/dev/null", O_RDWR);
+        if (nullfd >= 0) {
+            dup2(nullfd, STDIN_FILENO);
+            if (!capture) dup2(nullfd, STDOUT_FILENO);
+            dup2(nullfd, STDERR_FILENO);
+            if (nullfd > 2) close(nullfd);
+        }
+        if (env_len > 0) execve(args[0], args, envs);
+        else execvp(args[0], args);
+        _exit(127);
+    }
+
+    free_list(args, argc);
+    if (env_len > 0) free_list(envs, envc);
+    if (capture) {
+        close(pipefd[1]);
+        set_nonblock(pipefd[0]);
+    }
+    slots[slot].pid = pid;
+    slots[slot].out_fd = capture ? pipefd[0] : -1;
+    slots[slot].used = 1;
+    return slot;
+}
+
+// Bytes read, 0 on EOF, -1 error, -2 would-block / no stdout.
+int proc_read(int slot, uint8_t *buf, size_t cap) {
+    if (slot < 0 || slot >= PROC_SLOTS || !slots[slot].used) return -1;
+    if (slots[slot].out_fd < 0 || cap == 0) return -2;
+    ssize_t n = read(slots[slot].out_fd, buf, cap);
+    if (n > 0) return (int)n;
+    if (n == 0) return 0;
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return -2;
+    return -1;
+}
+
+int proc_alive(int slot) {
+    if (slot < 0 || slot >= PROC_SLOTS || !slots[slot].used) return 0;
+    int status = 0;
+    pid_t r = waitpid(slots[slot].pid, &status, WNOHANG);
+    if (r == 0) return 1;
+    return 0;
+}
+
+void proc_stop(int slot) {
+    if (slot < 0 || slot >= PROC_SLOTS || !slots[slot].used) return;
+    pid_t pid = slots[slot].pid;
+    if (pid > 0) {
+        kill(-pid, SIGTERM);
+        kill(pid, SIGTERM);
+        for (int i = 0; i < 20; i++) {
+            int status = 0;
+            pid_t r = waitpid(pid, &status, WNOHANG);
+            if (r == pid || (r < 0 && errno == ECHILD)) break;
+            usleep(50000);
+        }
+        kill(-pid, SIGKILL);
+        kill(pid, SIGKILL);
+        waitpid(pid, NULL, WNOHANG);
+    }
+    if (slots[slot].out_fd >= 0) close(slots[slot].out_fd);
+    slots[slot].pid = -1;
+    slots[slot].out_fd = -1;
+    slots[slot].used = 0;
+}
+
+// Local stream pair for wired-style loopback when no USB gadget is present.
+static int pair_fd[2] = {-1, -1};
+
+int linux_socketpair(void) {
+    if (pair_fd[0] >= 0) close(pair_fd[0]);
+    if (pair_fd[1] >= 0) close(pair_fd[1]);
+    pair_fd[0] = pair_fd[1] = -1;
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return -1;
+    set_nonblock(sv[0]);
+    set_nonblock(sv[1]);
+    pair_fd[0] = sv[0];
+    pair_fd[1] = sv[1];
+    return 0;
+}
+
+int linux_socketpair_end(int which) {
+    if (which == 0) return pair_fd[0];
+    if (which == 1) return pair_fd[1];
+    return -1;
+}

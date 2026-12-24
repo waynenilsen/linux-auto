@@ -1,0 +1,61 @@
+namespace linux_auto.tls
+
+pub shareable extern service Native {
+    fn aap_tls_new(client: i32, cert: [u8], key: [u8]) -> i32 = "aap_tls_new"
+    fn aap_tls_free(id: i32) = "aap_tls_free"
+    fn aap_tls_handshake(id: i32, incoming: [u8], mut outgoing: [u8]) -> i32 = "aap_tls_handshake"
+    fn aap_tls_done(id: i32) -> i32 = "aap_tls_done"
+    fn aap_tls_encrypt(id: i32, plain: [u8], mut sealed: [u8]) -> i32 = "aap_tls_encrypt"
+    fn aap_tls_decrypt(id: i32, sealed: [u8], mut plain: [u8]) -> i32 = "aap_tls_decrypt"
+}
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+pub const ERR_NEW: u16 = 1
+pub const ERR_HS: u16 = 2
+pub const ERR_CRYPT: u16 = 3
+
+pub struct Session {
+    pub id: i32
+    pub client: bool
+}
+
+pub fn open(client: bool, cert_pem: [u8], key_pem: [u8]) -> Session needs { Native } fails { Error } {
+    let id = Native.aap_tls_new(if client { 1 } else { 0 }, cert_pem, key_pem)
+    if id < 0 { fail Error { code: ERR_NEW } }
+    Session { id, client }
+}
+
+pub fn close(s: Session) needs { Native } {
+    Native.aap_tls_free(s.id)
+}
+
+pub fn handshake(s: Session, incoming: [u8]) -> Vec<u8> needs { Native } fails { Error } {
+    let buf = std.bytes.Bytes.zeroed(65536)
+    let n = Native.aap_tls_handshake(s.id, incoming, mut buf.slice_mut(0, 65536))
+    if n < 0 { fail Error { code: ERR_HS } }
+    buf.view_of()[0..n.to_u64()].to_vec()
+}
+
+pub fn done(s: Session) -> bool needs { Native } {
+    Native.aap_tls_done(s.id) != 0
+}
+
+pub fn encrypt(s: Session, plain: [u8]) -> Vec<u8> needs { Native } fails { Error } {
+    let cap = plain.len() + 256
+    let buf = std.bytes.Bytes.zeroed(cap)
+    let n = Native.aap_tls_encrypt(s.id, plain, mut buf.slice_mut(0, cap))
+    if n < 0 { fail Error { code: ERR_CRYPT } }
+    buf.view_of()[0..n.to_u64()].to_vec()
+}
+
+pub fn decrypt(s: Session, sealed: [u8]) -> Vec<u8> needs { Native } fails { Error } {
+    let cap = sealed.len() + 256
+    let buf = std.bytes.Bytes.zeroed(cap + 64)
+    let n = Native.aap_tls_decrypt(s.id, sealed, mut buf.slice_mut(0, cap + 64))
+    if n < 0 { fail Error { code: ERR_CRYPT } }
+    buf.view_of()[0..n.to_u64()].to_vec()
+}

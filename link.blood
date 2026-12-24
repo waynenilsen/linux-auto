@@ -1,0 +1,185 @@
+namespace linux_auto.link
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+pub const ERR_IO: u16 = 1
+pub const ERR_CLOSED: u16 = 2
+
+/// A byte pipe. `kind` 0 is a TCP socket, 1 is a raw fd (USB, RFCOMM, FIFO).
+pub struct Link {
+    pub raw: i32
+    pub kind: u8
+    pub one_frame: bool
+    pub inbox: std.bytes.Bytes
+    pub outbox: std.bytes.Bytes
+    pub closed: bool
+}
+
+pub fn Link.tcp(raw: i32) -> Link {
+    Link {
+        raw, kind: 0, one_frame: false,
+        inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), closed: false,
+    }
+}
+
+pub fn Link.fd(raw: i32, one_frame: bool) -> Link {
+    Link {
+        raw, kind: 1, one_frame,
+        inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), closed: false,
+    }
+}
+
+fn would_block(err: std.sys.IoError) -> bool {
+    err.kind is .WouldBlock
+}
+
+pub fn Link.read_some(mut l: Link) -> u64 needs { std.sys.Net, linux_auto.native.Io } fails { Error } {
+    if l.closed { fail Error { code: ERR_CLOSED } }
+    if l.kind == 0 {
+        let fd = std.os.from_raw(l.raw)
+        let got: u64 = try {
+            std.sys.Net.recv_upto(fd, mut l.inbox, 16384)?
+        } catch {
+            std.sys.IoError { kind, path: _ } => {
+                let _ = std.os.into_raw(move fd)
+                if kind is .WouldBlock { return 0 }
+                fail Error { code: ERR_IO }
+            },
+        }
+        let _ = std.os.into_raw(move fd)
+        if got == 0 { l.closed = true }
+        return got
+    }
+    let buf = std.bytes.Bytes.zeroed(16384)
+    let n = linux_auto.native.Io.linux_read(l.raw, mut buf.slice_mut(0, 16384))
+    if n == -2 { return 0 }
+    if n < 0 { fail Error { code: ERR_IO } }
+    if n == 0 {
+        l.closed = true
+        return 0
+    }
+    l.inbox.push_bytes(buf.view_of()[0..n.to_u64()])
+    n.to_u64()
+}
+
+fn frame_len(data: [u8]) -> u64 {
+    if data.len() < 4 { return 0 }
+    let flags = data[1]
+    let size = linux_auto.frame.read_u16_be(data, 2).to_u64()
+    let header = if linux_auto.frame.has_total(flags) { 8 } else { 4 }
+    if data.len() < header + size { return 0 }
+    header + size
+}
+
+pub fn Link.flush(mut l: Link) -> () needs { std.sys.Net, linux_auto.native.Io } fails { Error } {
+    if l.outbox.len() == 0 { return }
+    if l.kind == 0 {
+        let fd = std.os.from_raw(l.raw)
+        try {
+            std.sys.Net.send(fd, l.outbox.view_of())?
+            let _ = std.os.into_raw(move fd)
+            l.outbox.clear()
+        } catch {
+            std.sys.IoError { kind, path: _ } => {
+                let _ = std.os.into_raw(move fd)
+                if kind is .WouldBlock { return }
+                fail Error { code: ERR_IO }
+            },
+        }
+        return
+    }
+    // USB and RFCOMM: one AAP frame per write when asked, otherwise one chunk.
+    loop {
+        if l.outbox.len() == 0 { break }
+        let n = if l.one_frame { frame_len(l.outbox.view_of()) } else { l.outbox.len() }
+        if n == 0 { break }
+        let wrote = linux_auto.native.Io.linux_write(l.raw, l.outbox.view_of()[0..n])
+        if wrote == -2 { break }
+        if wrote <= 0 { fail Error { code: ERR_IO } }
+        l.outbox.consume(wrote.to_u64())
+        if l.one_frame { continue }
+        break
+    }
+}
+
+pub fn Link.queue(mut l: Link, bytes: [u8]) {
+    l.outbox.push_bytes(bytes)
+}
+
+pub fn Link.close(mut l: Link) needs { std.sys.Net, linux_auto.native.Io } {
+    if l.closed && l.raw < 0 { return }
+    if l.kind == 0 {
+        let fd = std.os.from_raw(l.raw)
+        std.sys.Net.close_quiet(move fd)
+    } else if l.raw >= 0 {
+        let _ = linux_auto.native.Io.linux_close(l.raw)
+    }
+    l.raw = -1
+    l.closed = true
+}
+
+fn finish_fd(move fd: std.os.Fd) -> i32 needs { std.sys.Net } fails { std.sys.IoError } {
+    let raw = std.os.into_raw(move fd)
+    let borrowed = std.os.from_raw(raw)
+    let failed = try {
+        std.sys.Net.set_nonblocking(borrowed, true)?
+        false
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => true,
+    }
+    let _ = std.os.into_raw(move borrowed)
+    if failed {
+        let drop = std.os.from_raw(raw)
+        std.sys.Net.close_quiet(move drop)
+        fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "nonblock" }
+    }
+    raw
+}
+
+pub fn listen(port: u16) -> (i32, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port), std.sys.ListenOptions {})?
+    let raw = finish_fd(move listener)?
+    let fd = std.os.from_raw(raw)
+    let bound = try {
+        std.sys.Net.local_port(fd)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Net.close_quiet(move fd)
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    let _ = std.os.into_raw(move fd)
+    (raw, bound)
+}
+
+pub fn accept(listener: i32) -> Option<i32> needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(listener)
+    let client: Option<std.os.Fd> = try {
+        .Some(std.sys.Net.accept(fd)?)
+    } catch {
+        std.sys.IoError { kind, path: _ } => {
+            let _ = std.os.into_raw(move fd)
+            if kind is .WouldBlock { return .None }
+            fail std.sys.IoError { kind, path: "accept" }
+        },
+    }
+    let _ = std.os.into_raw(move fd)
+    let .Some(c) = client else { return .None }
+    .Some(finish_fd(move c)?)
+}
+
+pub fn connect(host: str, port: u16) -> i32 needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let ip = std.sys.Ipv4Addr.parse(host)?
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(ip, port), .None)?
+    finish_fd(move fd)?
+}
+
+pub fn open_fd(path: str) -> i32 needs { std.sys.Fs, linux_auto.native.Io } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
+    let raw = std.os.into_raw(move fd)
+    let _ = linux_auto.native.Io.linux_set_nonblocking(raw, 1)
+    raw
+}

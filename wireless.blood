@@ -1,0 +1,126 @@
+namespace linux_auto.wireless
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+pub const ERR_RFCOMM: u16 = 1
+pub const ERR_WPP: u16 = 2
+pub const ERR_WIFI: u16 = 3
+pub const ERR_TCP: u16 = 4
+
+/// Join the head-unit access point with NetworkManager. Loopback proofs skip this.
+pub fn join_wifi(ssid: str, password: str) -> () needs { std.sys.Process } fails { Error } {
+    if ssid.is_empty() { return }
+    let args: Vec<str> = ["nmcli-placeholder"]
+    args.clear()
+    args.push("dev")
+    args.push("wifi")
+    args.push("connect")
+    args.push(ssid.clone())
+    if !password.is_empty() {
+        args.push("password")
+        args.push(password.clone())
+    }
+    linux_auto.child.run_success("nmcli", args, []) ?? { fail Error { code: ERR_WIFI } }
+}
+
+pub fn local_ipv4() -> str needs { std.sys.Process } {
+    let text = linux_auto.child.run_capture("hostname", ["-I"], []) ?? ""
+    let parts = text.split(" ")
+    if parts.len() == 0 { return "127.0.0.1" }
+    let first = parts[0].trim()
+    if first.is_empty() { "127.0.0.1" } else { first }
+}
+
+/// Drive the phone WPP negotiator on an already-open byte pipe until the
+/// head unit has the start response and connection status.
+pub fn bootstrap(mut link: linux_auto.link.Link, mut phone: linux_auto.wpp.Phone, join: bool) -> () needs { std.sys.Net, std.sys.Process, std.sys.Clock, linux_auto.native.Io } fails { Error } {
+    let tries: u32 = 0
+    while tries < 200 {
+        let _ = linux_auto.link.Link.read_some(mut link) ?? { fail Error { code: ERR_WPP } }
+        if link.inbox.len() > 0 {
+            let chunk = link.inbox.view_of().to_vec()
+            link.inbox.clear()
+            linux_auto.wpp.Phone.on_bytes(mut phone, chunk.view_of()) ?? { fail Error { code: ERR_WPP } }
+        }
+        if phone.have_start && phone.have_info && !phone.ready {
+            if join { join_wifi(phone.info.ssid, phone.info.password)? }
+            let ip = if join { local_ipv4() } else { "127.0.0.1" }
+            linux_auto.wpp.Phone.finish_join(mut phone, ip)
+        }
+        let out = linux_auto.wpp.Phone.take_out(mut phone)
+        if out.len() > 0 { linux_auto.link.Link.queue(mut link, out.view_of()) }
+        linux_auto.link.Link.flush(mut link) ?? { fail Error { code: ERR_WPP } }
+        if phone.ready { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+        tries += 1
+    }
+    fail Error { code: ERR_WPP }
+}
+
+/// Connect RFCOMM to the head unit, run WPP, join its Wi-Fi, then open AAP TCP.
+pub fn connect_car(addr: str, channel: i32, join: bool) -> i32 needs { std.sys.Net, std.sys.Process, std.sys.Clock, linux_auto.native.Io } fails { Error } {
+    let raw = linux_auto.native.Io.rfcomm_connect(std.bytes.of_str(addr).view_of(), channel)
+    if raw < 0 { fail Error { code: ERR_RFCOMM } }
+    let link = linux_auto.link.Link.fd(raw, false)
+    let phone = linux_auto.wpp.Phone.new("linux-auto", "linux-auto-1", "Linux Auto")
+    bootstrap(mut link, mut phone, join)?
+    linux_auto.link.Link.close(mut link)
+    let host = if phone.start.ip.is_empty() { "127.0.0.1" } else { phone.start.ip.clone() }
+    let port = if phone.start.port == 0 { 5277 } else { phone.start.port.to_u16() }
+    linux_auto.link.connect(host, port) ?? { fail Error { code: ERR_TCP } }
+}
+
+/// Head-unit side of the wireless proof: WPP over TCP, then the caller runs AAP.
+pub struct HeadUnitBoot {
+    pub link: linux_auto.link.Link
+    pub sent_start: bool
+    pub sent_info: bool
+    pub ready: bool
+    pub inbox: std.bytes.Bytes
+}
+
+pub fn HeadUnitBoot.new(raw: i32) -> HeadUnitBoot {
+    HeadUnitBoot {
+        link: linux_auto.link.Link.tcp(raw),
+        sent_start: false,
+        sent_info: false,
+        ready: false,
+        inbox: std.bytes.Bytes.new(),
+    }
+}
+
+pub fn HeadUnitBoot.pump(mut h: HeadUnitBoot, aap_ip: str, aap_port: u32) -> () needs { std.sys.Net, linux_auto.native.Io } fails { Error } {
+    let _ = linux_auto.link.Link.read_some(mut h.link) ?? { fail Error { code: ERR_WPP } }
+    if h.link.inbox.len() > 0 {
+        h.inbox.push_bytes(h.link.inbox.view_of())
+        h.link.inbox.clear()
+    }
+    if !h.sent_start {
+        let ver = linux_auto.wpp.encode(linux_auto.wpp.VERSION_REQUEST, linux_auto.wpp.encode_version_request().view_of())
+        linux_auto.link.Link.queue(mut h.link, ver.view_of())
+        let start = linux_auto.wpp.encode(linux_auto.wpp.START_REQUEST, linux_auto.wpp.encode_start_request(aap_ip, aap_port).view_of())
+        linux_auto.link.Link.queue(mut h.link, start.view_of())
+        h.sent_start = true
+    }
+    loop {
+        let next = linux_auto.wpp.take(mut h.inbox) ?? { fail Error { code: ERR_WPP } }
+        let .Some(frame) = next else { break }
+        if frame.id == linux_auto.wpp.INFO_REQUEST && !h.sent_info {
+            let info = linux_auto.wpp.encode_info_response(linux_auto.wpp.Info {
+                ssid: "linux-auto-loop", password: "", bssid: "", security_mode: 1,
+            })
+            let wire = linux_auto.wpp.encode(linux_auto.wpp.INFO_RESPONSE, info.view_of())
+            linux_auto.link.Link.queue(mut h.link, wire.view_of())
+            h.sent_info = true
+        }
+        if frame.id == linux_auto.wpp.CONNECTION_STATUS { h.ready = true }
+        if frame.id == linux_auto.wpp.PING_REQUEST {
+            let pong = linux_auto.wpp.encode(linux_auto.wpp.PING_RESPONSE, frame.payload.view_of())
+            linux_auto.link.Link.queue(mut h.link, pong.view_of())
+        }
+    }
+    linux_auto.link.Link.flush(mut h.link) ?? { fail Error { code: ERR_WPP } }
+}

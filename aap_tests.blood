@@ -1,0 +1,228 @@
+namespace linux_auto.aap_tests
+
+test "plain frame round trip" {
+    let plain = linux_auto.frame.plaintext(linux_auto.ids.VERSION_REQUEST, [0, 1, 0, 6])
+    let wire = linux_auto.frame.encode_plain(0, false, false, plain.view_of())
+    let reader = linux_auto.frame.Reader.new()
+    linux_auto.frame.Reader.feed(mut reader, wire.view_of())
+    let msg = linux_auto.frame.Reader.next_plain(mut reader)?
+    let .Some(m) = msg else {
+        assert false
+        return
+    }
+    assert m.channel == 0
+    assert m.id == linux_auto.ids.VERSION_REQUEST
+    assert m.body.len() == 4
+    assert m.body[0] == 0 && m.body[1] == 1 && m.body[2] == 0 && m.body[3] == 6
+}
+
+test "fragmented message reassembles across frames" {
+    let body = std.bytes.Bytes.zeroed(linux_auto.frame.MAX_PAYLOAD + 40)
+    let plain = linux_auto.frame.plaintext(linux_auto.ids.SERVICE_DISCOVERY_RESPONSE, body.view_of())
+    let wire = linux_auto.frame.encode_plain(0, false, false, plain.view_of())
+    assert wire.len() > plain.len()
+    let reader = linux_auto.frame.Reader.new()
+    // Feed one byte at a time to prove the incremental parser.
+    let got: Option<linux_auto.frame.Message> = .None
+    for i in 0..wire.len() {
+        linux_auto.frame.Reader.feed(mut reader, wire.view_of()[i..i + 1])
+        let next = linux_auto.frame.Reader.next_plain(mut reader)?
+        if next is .Some(m) { got = .Some(m) }
+    }
+    let .Some(m) = got else {
+        assert false
+        return
+    }
+    assert m.id == linux_auto.ids.SERVICE_DISCOVERY_RESPONSE
+    assert m.body.len() == body.len()
+}
+
+test "interleaved channels reassemble independently" {
+    let a = linux_auto.frame.plaintext(1, [9, 9, 9])
+    let b = linux_auto.frame.plaintext(2, [8, 8])
+    let fa = linux_auto.frame.encode_plain(1, false, false, a.view_of())
+    let fb = linux_auto.frame.encode_plain(2, false, false, b.view_of())
+    let reader = linux_auto.frame.Reader.new()
+    linux_auto.frame.Reader.feed(mut reader, fa.view_of())
+    linux_auto.frame.Reader.feed(mut reader, fb.view_of())
+    let m1 = linux_auto.frame.Reader.next_plain(mut reader)?
+    let m2 = linux_auto.frame.Reader.next_plain(mut reader)?
+    let .Some(x) = m1 else { assert false
+        return }
+    let .Some(y) = m2 else { assert false
+        return }
+    assert x.channel == 1 && x.body[0] == 9
+    assert y.channel == 2 && y.body[0] == 8
+}
+
+test "discovery request and response round trip" {
+    let req = linux_auto.proto_aap.encode_discovery_request(linux_auto.proto_aap.DiscoveryRequest {
+        label: "linux-auto", device_name: "Linux Auto", instance_id: "id-1",
+    })
+    let decoded = linux_auto.proto_aap.decode_discovery_request(req.view_of())?
+    assert decoded.label == "linux-auto"
+    assert decoded.device_name == "Linux Auto"
+    assert decoded.instance_id == "id-1"
+
+    let video = linux_auto.proto_aap.ServiceInfo {
+        id: 1, kind: .Video,
+        video: [linux_auto.proto_aap.VideoConfig { resolution: 2, frame_rate: 2, density: 160 }],
+        audio: [], audio_type: 0, codec: 3, touch: [], keys: [],
+    }
+    let input = linux_auto.proto_aap.ServiceInfo {
+        id: 6, kind: .Input, video: [], audio: [], audio_type: 0, codec: 0,
+        touch: [linux_auto.proto_aap.TouchScreen { width: 1280, height: 720 }],
+        keys: [3, 4],
+    }
+    let wire = linux_auto.proto_aap.encode_discovery_response(linux_auto.proto_aap.DiscoveryResponse {
+        services: [video, input], display_name: "car", make: "linux-auto", model: "sim",
+    })
+    let resp = linux_auto.proto_aap.decode_discovery_response(wire.view_of())?
+    assert resp.services.len() == 2
+    assert resp.services[0].kind is .Video
+    assert resp.services[0].video.len() == 1
+    assert resp.services[0].video[0].resolution == 2
+    assert resp.services[1].kind is .Input
+    assert resp.services[1].touch.len() == 1
+    assert resp.services[1].touch[0].width == 1280
+    assert resp.display_name == "car"
+}
+
+test "touch report round trip" {
+    let wire = linux_auto.proto_aap.encode_touch(100, 40, linux_auto.ids.ACTION_DOWN)
+    let ev = linux_auto.proto_aap.decode_input(wire.view_of())?
+    assert ev.has_touch
+    assert ev.action == linux_auto.ids.ACTION_DOWN
+    assert ev.pointers.len() == 1
+    assert ev.pointers[0].x == 100
+    assert ev.pointers[0].y == 40
+}
+
+test "touch coordinates map onto the monitor and clamp" {
+    let p = linux_auto.mapping.touch_to_monitor(640, 360, 1280, 720, 1280, 720)
+    assert p.0 == 640 && p.1 == 360
+    let q = linux_auto.mapping.touch_to_monitor(1279, 719, 1280, 720, 800, 480)
+    assert q.0 == 799 && q.1 == 479
+    let r = linux_auto.mapping.touch_to_monitor(0, 0, 0, 0, 1280, 720)
+    assert r.0 == 0 && r.1 == 0
+}
+
+test "touch gestures distinguish tap hold drag and scroll" {
+    let t = linux_auto.mapping.TouchTrack.new()
+    let g0 = linux_auto.mapping.TouchTrack.sample(mut t, linux_auto.ids.ACTION_DOWN, 10, 10, 0)
+    assert g0 is .Tap
+    let g1 = linux_auto.mapping.TouchTrack.sample(mut t, linux_auto.ids.ACTION_MOVED, 12, 11, 100)
+    assert g1 is .Tap
+    let g2 = linux_auto.mapping.TouchTrack.sample(mut t, linux_auto.ids.ACTION_MOVED, 12, 11, 500)
+    assert g2 is .Hold
+    let g3 = linux_auto.mapping.TouchTrack.sample(mut t, linux_auto.ids.ACTION_UP, 12, 11, 520)
+    assert g3 is .Hold
+
+    let d = linux_auto.mapping.TouchTrack.new()
+    let _ = linux_auto.mapping.TouchTrack.sample(mut d, linux_auto.ids.ACTION_DOWN, 10, 10, 0)
+    let gd = linux_auto.mapping.TouchTrack.sample(mut d, linux_auto.ids.ACTION_MOVED, 40, 12, 30)
+    assert gd is .Drag
+
+    let s = linux_auto.mapping.TouchTrack.new()
+    let _ = linux_auto.mapping.TouchTrack.sample(mut s, linux_auto.ids.ACTION_DOWN, 10, 10, 0)
+    let gs = linux_auto.mapping.TouchTrack.sample(mut s, linux_auto.ids.ACTION_MOVED, 12, 50, 30)
+    assert gs is .Scroll
+    assert linux_auto.mapping.scroll_detents(48) == 2
+}
+
+test "h264 annex b splits sps pps and idr" {
+    let stream: Vec<u8> = [
+        0, 0, 0, 1, 0x67, 0x42,
+        0, 0, 0, 1, 0x68, 0xce,
+        0, 0, 0, 1, 0x65, 0x88,
+    ]
+    let nals = linux_auto.h264.split_nals(stream.view_of())
+    assert nals.len() == 3
+    assert nals[0].kind == 7
+    assert nals[1].kind == 8
+    assert nals[2].kind == 5
+    assert linux_auto.h264.has_idr(stream.view_of())
+    let cfg = linux_auto.h264.codec_config(stream.view_of())
+    assert cfg.len() > 0
+    let units = linux_auto.h264.access_units(stream.view_of())
+    assert units.len() == 1
+}
+
+test "wpp frames and wireless bootstrap messages" {
+    let payload = linux_auto.wpp.encode_start_request("192.168.43.1", 5277)
+    let wire = linux_auto.wpp.encode(linux_auto.wpp.START_REQUEST, payload.view_of())
+    let buf = std.bytes.Bytes.from_vec(wire.clone())
+    let frame = linux_auto.wpp.take(mut buf)?
+    let .Some(f) = frame else { assert false
+        return }
+    assert f.id == linux_auto.wpp.START_REQUEST
+    let start = linux_auto.wpp.decode_start(f.payload.view_of())?
+    assert start.ip == "192.168.43.1"
+    assert start.port == 5277
+
+    let phone = linux_auto.wpp.Phone.new("serial", "instance", "Linux Auto")
+    let ver = linux_auto.wpp.encode(linux_auto.wpp.VERSION_REQUEST, linux_auto.wpp.encode_version_request().view_of())
+    linux_auto.wpp.Phone.on_bytes(mut phone, ver.view_of())?
+    let start_wire = linux_auto.wpp.encode(linux_auto.wpp.START_REQUEST, payload.view_of())
+    linux_auto.wpp.Phone.on_bytes(mut phone, start_wire.view_of())?
+    assert phone.have_start
+    let info = linux_auto.wpp.encode_info_response(linux_auto.wpp.Info {
+        ssid: "CarAP", password: "secret", bssid: "aa:bb:cc:dd:ee:ff", security_mode: 8,
+    })
+    let info_wire = linux_auto.wpp.encode(linux_auto.wpp.INFO_RESPONSE, info.view_of())
+    linux_auto.wpp.Phone.on_bytes(mut phone, info_wire.view_of())?
+    assert phone.have_info
+    linux_auto.wpp.Phone.finish_join(mut phone, "192.168.43.20")
+    assert phone.ready
+    let out = linux_auto.wpp.Phone.take_out(mut phone)
+    assert out.len() > 0
+}
+
+test "version reply follows the head unit" {
+    let a = linux_auto.ids.version_reply(1, 6)
+    assert a.0 == 1 && a.1 == 7
+    let b = linux_auto.ids.version_reply(1, 7)
+    assert b.0 == 1 && b.1 == 7
+    let c = linux_auto.ids.version_reply(6, 0)
+    assert c.0 == 6 && c.1 == 2
+}
+
+test "tls handshake and phone head unit session" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-tls")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let phone_id = linux_auto.certs.generate(dir.path(), "phone")?
+        let hu_id = linux_auto.certs.generate(std.path.join(dir.path(), "hu"), "hu")?
+        let phone = linux_auto.session.Phone.open(phone_id.cert_pem.view_of(), phone_id.key_pem.view_of())?
+        let hu = linux_auto.headunit.HeadUnit.open(hu_id.cert_pem.view_of(), hu_id.key_pem.view_of(), 1280, 720, 160)?
+        linux_auto.headunit.HeadUnit.begin(mut hu)?
+        let steps: u32 = 0
+        while steps < 40 {
+            let from_hu = linux_auto.headunit.HeadUnit.take_out(mut hu)
+            if from_hu.len() > 0 { linux_auto.session.Phone.on_bytes(mut phone, from_hu.view_of())? }
+            let from_phone = linux_auto.session.Phone.take_out(mut phone)
+            if from_phone.len() > 0 { linux_auto.headunit.HeadUnit.on_bytes(mut hu, from_phone.view_of())? }
+            steps += 1
+            if phone.video_started && hu.video_started && phone.input_open && hu.discovery_ok { break }
+        }
+        assert hu.version_ok
+        assert hu.discovery_ok
+        assert phone.tls_up
+        assert phone.video_ch == 1
+        assert phone.input_ch == 6
+        assert phone.width == 1280
+        assert phone.height == 720
+        assert phone.video_started
+        assert hu.video_started
+        linux_auto.headunit.HeadUnit.send_touch(mut hu, 100, 40, linux_auto.ids.ACTION_DOWN)?
+        let touch_wire = linux_auto.headunit.HeadUnit.take_out(mut hu)
+        linux_auto.session.Phone.on_bytes(mut phone, touch_wire.view_of())?
+        assert phone.touch_count == 1
+        assert phone.touch_x == 100
+        assert phone.touch_y == 40
+        let mapped = linux_auto.mapping.touch_to_monitor(phone.touch_x, phone.touch_y, phone.touch_w, phone.touch_h, phone.width, phone.height)
+        assert mapped.0 == 100 && mapped.1 == 40
+        linux_auto.session.Phone.close(phone)
+        linux_auto.headunit.HeadUnit.close(hu)
+    }
+}

@@ -1,0 +1,92 @@
+namespace linux_auto.usb
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+pub const MODE_AUTO: i32 = 0
+pub const MODE_ACCESSORY: i32 = 1
+pub const MODE_GADGET: i32 = 2
+
+pub struct Status {
+    pub udc: bool
+    pub accessory: bool
+}
+
+pub fn status() -> Status needs { linux_auto.native.Usb } {
+    Status {
+        udc: linux_auto.native.Usb.aoa_udc_present() != 0,
+        accessory: linux_auto.native.Usb.aoa_accessory_present() != 0,
+    }
+}
+
+/// Open the AOA accessory node or build a FunctionFS gadget. Fails when this
+/// machine has neither `/dev/usb_accessory` nor a UDC.
+pub fn open(mode: i32) -> () needs { linux_auto.native.Usb } fails { Error } {
+    if linux_auto.native.Usb.aoa_open(mode) != 0 { fail Error { code: 1 } }
+}
+
+pub fn ready() -> bool needs { linux_auto.native.Usb } {
+    linux_auto.native.Usb.aoa_ready() != 0
+}
+
+pub fn close() needs { linux_auto.native.Usb } {
+    linux_auto.native.Usb.aoa_close()
+}
+
+/// Byte pipe over the AOA bulk endpoints. Reads are at least 16 KiB in the shim.
+/// Writes send one AAP frame at a time.
+pub struct Pipe {
+    pub inbox: std.bytes.Bytes
+    pub outbox: std.bytes.Bytes
+    pub closed: bool
+}
+
+pub fn Pipe.open_ready() -> Pipe {
+    Pipe { inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), closed: false }
+}
+
+pub fn Pipe.read_some(mut p: Pipe) -> u64 needs { linux_auto.native.Usb } fails { Error } {
+    if p.closed { fail Error { code: 2 } }
+    let buf = std.bytes.Bytes.zeroed(16384)
+    let n = linux_auto.native.Usb.aoa_read(mut buf.slice_mut(0, 16384))
+    if n == -2 { return 0 }
+    if n < 0 { fail Error { code: 3 } }
+    if n == 0 {
+        p.closed = true
+        return 0
+    }
+    p.inbox.push_bytes(buf.view_of()[0..n.to_u64()])
+    n.to_u64()
+}
+
+fn frame_len(data: [u8]) -> u64 {
+    if data.len() < 4 { return 0 }
+    let flags = data[1]
+    let size = linux_auto.frame.read_u16_be(data, 2).to_u64()
+    let header = if linux_auto.frame.has_total(flags) { 8 } else { 4 }
+    if data.len() < header + size { return 0 }
+    header + size
+}
+
+pub fn Pipe.queue(mut p: Pipe, bytes: [u8]) {
+    p.outbox.push_bytes(bytes)
+}
+
+pub fn Pipe.flush(mut p: Pipe) -> () needs { linux_auto.native.Usb } fails { Error } {
+    loop {
+        if p.outbox.len() == 0 { break }
+        let n = frame_len(p.outbox.view_of())
+        if n == 0 { break }
+        let wrote = linux_auto.native.Usb.aoa_write(p.outbox.view_of()[0..n])
+        if wrote == -2 { break }
+        if wrote <= 0 { fail Error { code: 4 } }
+        p.outbox.consume(wrote.to_u64())
+    }
+}
+
+pub fn Pipe.close(mut p: Pipe) needs { linux_auto.native.Usb } {
+    linux_auto.usb.close()
+    p.closed = true
+}

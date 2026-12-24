@@ -1,0 +1,91 @@
+namespace linux_auto.capture
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+/// ffmpeg x11grab -> H.264 Annex B baseline, with SPS/PPS repeated on keyframes.
+pub struct Encoder {
+    pub slot: i32
+    pub buf: std.bytes.Bytes
+    pub width: u32
+    pub height: u32
+    pub fps: u32
+}
+
+pub fn start(display: str, width: u32, height: u32, fps: u32, env: Vec<str>) -> Encoder needs { std.sys.Env, std.sys.Fs, linux_auto.native.Io } fails { Error } {
+    let size = "${width}x${height}"
+    let rate = "$fps"
+    let slot = linux_auto.child.spawn("ffmpeg", [
+        "-hide_banner", "-loglevel", "error",
+        "-f", "x11grab", "-draw_mouse", "1",
+        "-video_size", size, "-framerate", rate.clone(), "-i", display.clone(),
+        "-an",
+        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+        "-profile:v", "baseline", "-pix_fmt", "yuv420p",
+        "-g", rate, "-bf", "0",
+        "-x264-params", "repeat-headers=1:keyint=$rate:min-keyint=$rate:scenecut=0",
+        "-f", "h264", "pipe:1",
+    ], env, true) ?? {
+        fail Error { code: 1 }
+    }
+    Encoder { slot, buf: std.bytes.Bytes.new(), width, height, fps }
+}
+
+/// Encode a generated test pattern when no virtual monitor is running.
+pub fn start_pattern(width: u32, height: u32, fps: u32, env: Vec<str>) -> Encoder needs { std.sys.Env, std.sys.Fs, linux_auto.native.Io } fails { Error } {
+    let size = "${width}x${height}"
+    let rate = "$fps"
+    let src = "color=c=0x2b5797:s=$size:r=$rate"
+    let slot = linux_auto.child.spawn("ffmpeg", [
+        "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", src,
+        "-an",
+        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+        "-profile:v", "baseline", "-pix_fmt", "yuv420p",
+        "-g", rate.clone(), "-bf", "0",
+        "-x264-params", "repeat-headers=1:keyint=$rate:min-keyint=$rate:scenecut=0",
+        "-f", "h264", "pipe:1",
+    ], env, true) ?? {
+        fail Error { code: 1 }
+    }
+    Encoder { slot, buf: std.bytes.Bytes.new(), width, height, fps }
+}
+
+pub fn Encoder.stop(enc: Encoder) needs { linux_auto.native.Io } {
+    linux_auto.child.stop(enc.slot)
+}
+
+fn last_complete_end(data: [u8]) -> u64 {
+    // Hold back the last NAL: ffmpeg may still be writing it.
+    let nals = linux_auto.h264.split_nals(data)
+    if nals.len() < 2 { return 0 }
+    let keep = nals[nals.len() - 1].bytes.len()
+    if data.len() < keep { return 0 }
+    data.len() - keep
+}
+
+/// Pull newly completed Annex-B access units from the encoder pipe.
+pub fn Encoder.pull(mut enc: Encoder) -> Vec<Vec<u8>> needs { linux_auto.native.Io } fails { Error } {
+    let _ = linux_auto.child.read_some(enc.slot, mut enc.buf) ?? {
+        fail Error { code: 2 }
+    }
+    let end = last_complete_end(enc.buf.view_of())
+    if end == 0 { return [] }
+    let ready = enc.buf.view_of()[0..end].to_vec()
+    enc.buf.consume(end)
+    linux_auto.h264.access_units(ready.view_of())
+}
+
+/// Decode one Annex-B buffer to a PNG with ffmpeg.
+pub fn decode_png(annexb: [u8], raw_path: str, png_path: str, env: Vec<str>) -> () needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    std.sys.Fs.write(raw_path, annexb.to_vec()) ?? { fail Error { code: 3 } }
+    linux_auto.child.run_success("ffmpeg", [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "h264", "-i", raw_path.clone(),
+        "-frames:v", "1", png_path.clone(),
+    ], env) ?? {
+        fail Error { code: 4 }
+    }
+}

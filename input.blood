@@ -1,0 +1,124 @@
+namespace linux_auto.input
+
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+}
+
+/// Injects head-unit touch, hardware keys, and rotary events into the virtual monitor.
+/// The car surface is touch-only. No on-screen keyboard is opened.
+pub struct Sink {
+    pub open: bool
+    pub track: linux_auto.mapping.TouchTrack
+    pub button_down: bool
+    pub touch_w: u32
+    pub touch_h: u32
+    pub mon_w: u32
+    pub mon_h: u32
+    pub last_scroll_y: u32
+}
+
+pub fn open(display: str, touch_w: u32, touch_h: u32, mon_w: u32, mon_h: u32) -> Sink needs { linux_auto.native.X11 } fails { Error } {
+    let name = std.bytes.of_str(display)
+    if linux_auto.native.X11.x11_open(name.view_of()) != 0 { fail Error { code: 1 } }
+    let w = linux_auto.native.X11.x11_width()
+    let h = linux_auto.native.X11.x11_height()
+    Sink {
+        open: true,
+        track: linux_auto.mapping.TouchTrack.new(),
+        button_down: false,
+        touch_w: if touch_w == 0 { mon_w } else { touch_w },
+        touch_h: if touch_h == 0 { mon_h } else { touch_h },
+        mon_w: if w > 0 { w.to_u32() } else { mon_w },
+        mon_h: if h > 0 { h.to_u32() } else { mon_h },
+        last_scroll_y: 0,
+    }
+}
+
+pub fn Sink.close(mut s: Sink) needs { linux_auto.native.X11 } {
+    if s.open {
+        if s.button_down { let _ = linux_auto.native.X11.x11_button(1, 0) }
+        linux_auto.native.X11.x11_close()
+        s.open = false
+        s.button_down = false
+    }
+}
+
+fn Sink.press(mut s: Sink) needs { linux_auto.native.X11 } {
+    if !s.button_down {
+        let _ = linux_auto.native.X11.x11_button(1, 1)
+        s.button_down = true
+    }
+}
+
+fn Sink.release(mut s: Sink) needs { linux_auto.native.X11 } {
+    if s.button_down {
+        let _ = linux_auto.native.X11.x11_button(1, 0)
+        s.button_down = false
+    }
+}
+
+fn Sink.move_to(s: Sink, x: u32, y: u32) needs { linux_auto.native.X11 } {
+    let mapped = linux_auto.mapping.touch_to_monitor(x, y, s.touch_w, s.touch_h, s.mon_w, s.mon_h)
+    let _ = linux_auto.native.X11.x11_motion(mapped.0.to_i32(), mapped.1.to_i32())
+}
+
+/// Apply one AAP touch sample. Tap and hold keep the button down. A horizontal
+/// drag keeps the button down and moves the pointer. A vertical scroll releases
+/// the button and emits wheel detents so XFCE lists scroll instead of dragging.
+pub fn Sink.touch(mut s: Sink, action: u32, x: u32, y: u32, now_ms: u64) -> linux_auto.mapping.Gesture needs { linux_auto.native.X11 } {
+    let gesture = linux_auto.mapping.TouchTrack.sample(mut s.track, action, x, y, now_ms)
+    if action == linux_auto.ids.ACTION_DOWN {
+        Sink.move_to(s, x, y)
+        Sink.press(mut s)
+        s.last_scroll_y = y
+        return gesture
+    }
+    if gesture is .Scroll {
+        Sink.release(mut s)
+        let dy = y.to_i32() - s.last_scroll_y.to_i32()
+        let detents = linux_auto.mapping.scroll_detents(dy)
+        let n = if detents < 0 { 0 - detents } else { detents }
+        let dir = if detents < 0 { -1 } else { 1 }
+        let i: i32 = 0
+        while i < n {
+            let _ = linux_auto.native.X11.x11_wheel(dir)
+            i += 1
+        }
+        if n > 0 { s.last_scroll_y = y }
+        return gesture
+    }
+    if action == linux_auto.ids.ACTION_MOVED {
+        Sink.move_to(s, x, y)
+        if gesture is .Drag || gesture is .Hold || gesture is .Tap { Sink.press(mut s) }
+        return gesture
+    }
+    if action == linux_auto.ids.ACTION_UP {
+        Sink.move_to(s, x, y)
+        Sink.release(mut s)
+        return gesture
+    }
+    gesture
+}
+
+pub fn Sink.key(s: Sink, code: u32, down: bool) needs { linux_auto.native.X11 } {
+    let _ = s
+    let keysym = linux_auto.mapping.android_to_keysym(code)
+    if keysym == 0 { return }
+    let _ = linux_auto.native.X11.x11_keysym(keysym.to_i32(), if down { 1 } else { 0 })
+}
+
+pub fn Sink.rotary(s: Sink, delta: i32) needs { linux_auto.native.X11 } {
+    let _ = s
+    let n = if delta < 0 { 0 - delta } else { delta }
+    let dir = if delta < 0 { -1 } else { 1 }
+    let i: i32 = 0
+    while i < n {
+        let _ = linux_auto.native.X11.x11_wheel(dir)
+        i += 1
+    }
+}
+
+pub fn pointer() -> (i32, i32, i32) needs { linux_auto.native.X11 } {
+    (linux_auto.native.X11.x11_pointer_x(), linux_auto.native.X11.x11_pointer_y(), linux_auto.native.X11.x11_button_down())
+}

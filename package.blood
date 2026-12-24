@@ -1,0 +1,50 @@
+Package {
+    name: "linux-auto"
+    version: "0.1.0"
+    entry: "linux_auto.main"
+    deps: [Dep { name: "proto", source: .Blood }]
+    ffi: Ffi {
+        symbols: [
+            "aap_tls_new",
+            "aap_tls_free",
+            "aap_tls_handshake",
+            "aap_tls_done",
+            "aap_tls_encrypt",
+            "aap_tls_decrypt",
+            "x11_open",
+            "x11_close",
+            "x11_motion",
+            "x11_button",
+            "x11_keysym",
+            "x11_wheel",
+            "x11_width",
+            "x11_height",
+            "x11_pointer_x",
+            "x11_pointer_y",
+            "x11_button_down",
+            "linux_set_nonblocking",
+            "linux_read",
+            "linux_write",
+            "linux_close",
+            "rfcomm_connect",
+            "proc_spawn",
+            "proc_read",
+            "proc_stop",
+            "proc_alive",
+            "linux_socketpair",
+            "linux_socketpair_end",
+            "aoa_open",
+            "aoa_ready",
+            "aoa_read",
+            "aoa_write",
+            "aoa_close",
+            "aoa_udc_present",
+            "aoa_accessory_present",
+        ]
+        linux: Link {
+            c_sources: ["native/aap_tls.c", "native/x11_input.c", "native/linux_io.c", "native/usb_aoa.c", "native/proc.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+            libs: ["ssl", "crypto", "X11", "Xtst", "bluetooth"]
+        }
+    }
+}
