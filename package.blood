@@ -1,5 +1,5 @@
 Package {
-    name: "linux-auto"
+    name: "linux_auto"
     version: "0.1.0"
     entry: "linux_auto.main"
     deps: [Dep { name: "proto", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "uint", source: .Blood }]
