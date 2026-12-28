@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 // Linux USB gadget phone role for Android Open Accessory (AOA) head units.
 //
 // A car is the USB host. The laptop must be able to act as a USB peripheral

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 // Child-process slots for the virtual display, encoder, and audio capture.
 // argv and env are NUL-separated byte strings. An empty env inherits the parent.
 #define _GNU_SOURCE

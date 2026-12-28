@@ -138,6 +138,8 @@ install: cli lib pc
 	install -m 755 pkgbuild/linux-auto-udev.sh $(DESTDIR)$(PREFIX)/lib/udev/linux-auto
 	install -m 644 pkgbuild/hyprland-linux-auto.conf $(DESTDIR)$(PREFIX)/share/linux-auto/hyprland-linux-auto.conf
 	install -m 644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/linux-auto/LICENSE
+	install -m 644 LICENSES/MIT.txt $(DESTDIR)$(PREFIX)/share/licenses/linux-auto/MIT.txt
+	install -m 644 docs/provenance.md $(DESTDIR)$(PREFIX)/share/doc/linux-auto/provenance.md
 	install -m 644 README.md $(DESTDIR)$(PREFIX)/share/doc/linux-auto/README.md
 	install -m 644 docs/omamobile.md $(DESTDIR)$(PREFIX)/share/doc/linux-auto/omamobile.md
 

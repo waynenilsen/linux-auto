@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 // Touch-friendly Wayland car shell. No on-screen keyboard.
 // Fullscreen surface with a large Apps control that toggles a menu.
 #define _GNU_SOURCE

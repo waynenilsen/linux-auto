@@ -19,7 +19,7 @@ pkgrel=1
 pkgdesc="Linux Auto: Android Auto phone + touch-first Omamobile companion"
 arch=(aarch64 x86_64)
 url="https://github.com/waynenilsen/linux-auto"
-license=('MIT')
+license=('GPL-3.0-or-later AND MIT')
 depends=(
   bluez
   bluez-libs

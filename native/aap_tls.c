@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 // TLS 1.2 memory-BIO shim for Android Auto Protocol.
 // Blood's pkg/tls speaks TLS 1.3 only and has no client-certificate auth, while
 // AAP carries TLS 1.2 records inside control messages and encrypts each frame

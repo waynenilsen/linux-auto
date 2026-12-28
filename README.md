@@ -2,7 +2,7 @@
 
 `linux-auto` is a Linux reimplementation of the phone side of Android Auto, written in [Blood](https://github.com/anomalyco/blood). A car head unit, or a desktop head-unit simulator, sees this machine as the phone. The negotiated display is a dedicated second screen: a headless Wayland session by default when a wlroots compositor is installed, or Xvfb plus XFCE. The car surface is touch-only: taps, holds, drags, and scrolls are injected into that screen. The laptop keyboard stays on the primary display. This program does not start an on-screen keyboard. It does not steal windows from the laptop's existing desktop.
 
-The protocol follows the phone role in [AARE](https://github.com/prototux/AARE): version negotiation, TLS 1.2 inside `ENCAPSULATED_SSL`, service discovery, H.264 video, touch input, sensors, Audio Focus, and PCM or AAC-LC audio.
+The protocol code is derived from the phone role in [AARE](https://github.com/prototux/AARE) and its [aasdk](https://github.com/opencardev/aasdk) message definitions, both GPL-3.0-or-later, and so is linux-auto (see [License](#license)). It covers version negotiation, TLS 1.2 inside `ENCAPSULATED_SSL`, service discovery, H.264 video, touch input, sensors, Audio Focus, and PCM or AAC-LC audio.
 
 ## Blood
 
@@ -46,7 +46,7 @@ linux-auto-ui --print-car-env --width 1280 --height 720
 ```
 
 Arch packaging lives in `pkgbuild/PKGBUILD` (`aarch64` and `x86_64`).
-The three-file drop-in for `omamobile/omamobile` is `contrib/omamobile/`
+The drop-in for `omamobile/omamobile` is `contrib/omamobile/`
 (copy to `packages/linux-auto/` after tagging `vX.Y.Z`). Blood 0.0.22
 publishes `linux-arm64` compiler archives; the UI is Python + PyGObject.
 See [docs/omamobile.md](docs/omamobile.md).
@@ -379,3 +379,9 @@ Covered paths: AAP framing and fragmentation, protobuf discovery and touch repor
 - The car display is a dedicated session (headless Wayland or a separate X display). It is not added as an output of the laptop's existing desktop, and windows cannot be dragged from the laptop onto the car screen.
 - Wayland capture needs a wlroots compositor. GNOME/KDE are not used as the car display; they stay on the laptop.
 - Sensor support answers night-mode and driving-status requests. It does not read a real GPS.
+
+## License
+
+GPL-3.0-or-later, see [LICENSE](LICENSE). The UI, tests for it, and packaging files are MIT, and the Wayland protocol files keep their own MIT-style notices, as each file says. A program that links `liblinux_auto` or imports the Blood package must be distributed under GPL-compatible terms.
+
+[docs/provenance.md](docs/provenance.md) lists where the protocol code comes from, file by file. Releases up to v0.2.0 were labelled MIT by mistake.

@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2018 f1x.studio (Michal Szwaj) and the OpenCarDev community
+// SPDX-FileCopyrightText: 2026 The AARE authors (https://github.com/prototux/AARE)
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+// Derived from AARE and its aasdk protobuf definitions. See docs/provenance.md.
 namespace linux_auto.ffi
 
 pub shareable extern service Heap {

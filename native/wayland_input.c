@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 // Native Wayland input injection for the dedicated car display.
 // Uses wlr-virtual-pointer (touch/pointer) and virtual-keyboard (HW keys).
 #define _GNU_SOURCE

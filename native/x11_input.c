@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 // XTest injection for the virtual second monitor that XFCE runs on.
 #include <X11/Xlib.h>
 #include <X11/extensions/XTest.h>
