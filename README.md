@@ -37,8 +37,8 @@ dashboard, MPRIS transport. It runs in your own session (same D-Bus, settings
 and data), so Phone's `omaphone --car` is a second window of the running app
 and not a second copy; Messages does the same with `omamessages --car`; Maps
 uses `gnome-maps --new-window`.
-Hyprland rules pin windows titled `Phone (Car)` and `Messages (Car)` to
-the car output. Disconnect sends `close-car-window`.
+Disconnect sends `close-car-window`. A Hyprland Lua snippet keeps car windows
+off the phone screen if an app opens them there.
 
 ```sh
 linux-auto-ui
@@ -198,17 +198,17 @@ linux-auto listen --cert phone-cert.pem --key phone-key.pem [--ca ca-bundle.pem]
 
 ## Wayland car display
 
-The Wayland backend is a private session, not an extra output on the laptop's compositor. It is meant for modern Wayland-only machines (GNOME, KDE Plasma, Hyprland, Sway, Ubuntu's default session) where X11 capture would fail.
+The Wayland backend is a separate compositor, not an extra output on the desktop's. It is meant for modern Wayland-only machines (GNOME, KDE Plasma, Hyprland, Sway, Ubuntu's default session) where X11 capture would fail.
 
 After the head unit opens the video channel:
 
-1. `linux-auto` creates an isolated `XDG_RUNTIME_DIR` and starts `labwc` with `WLR_BACKENDS=headless` (or `sway` with a generated config).
+1. `linux-auto` starts `labwc` with a runtime directory of its own with `WLR_BACKENDS=headless` (or `sway` with a generated config).
 2. `wlr-randr` sets `HEADLESS-1` to the negotiated width, height, and fractional scale (`dpi / 160`, so 160→1.0, 240→1.5, 320→2.0).
 3. A touch-friendly `car-ui` client fills that output: large Apps control, 56 px bar, no on-screen keyboard.
 4. `wf-recorder` or native `wlr-screencopy` captures the physical framebuffer as H.264 Annex B with SPS/PPS on keyframes.
 5. Incoming AAP touch is injected with `wlr-virtual-pointer` using absolute motion over the video extent, so fractional scale stays correct. Extra contacts become extra virtual pointers. Hardware keys use `virtual-keyboard`. Rotary events become wheel axis steps.
 
-Apps launched inside that session see only that `WAYLAND_DISPLAY`. They cannot reach the laptop's compositor.
+Apps launched on that screen run in your session: same D-Bus, settings and data, with `WAYLAND_DISPLAY` set to the car compositor. This separates the display, and is not a sandbox.
 
 ## X11 car display
 

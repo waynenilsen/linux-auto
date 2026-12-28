@@ -134,7 +134,7 @@ install: cli lib pc
 	install -m 644 pkgbuild/linux-auto.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/linux-auto.svg
 	install -m 644 pkgbuild/linux-auto.service $(DESTDIR)$(PREFIX)/lib/systemd/user/linux-auto.service
 	install -m 644 pkgbuild/99-linux-auto-aoa.rules $(DESTDIR)$(PREFIX)/lib/udev/rules.d/99-linux-auto-aoa.rules
-	install -m 644 pkgbuild/hyprland-linux-auto.conf $(DESTDIR)$(PREFIX)/share/linux-auto/hyprland-linux-auto.conf
+	install -m 644 pkgbuild/hyprland-linux-auto.lua $(DESTDIR)$(PREFIX)/share/linux-auto/hyprland-linux-auto.lua
 	install -m 644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/linux-auto/LICENSE
 	install -m 644 LICENSES/MIT.txt $(DESTDIR)$(PREFIX)/share/licenses/linux-auto/MIT.txt
 	install -m 644 docs/provenance.md $(DESTDIR)$(PREFIX)/share/doc/linux-auto/provenance.md

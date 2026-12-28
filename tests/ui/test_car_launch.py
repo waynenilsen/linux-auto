@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
+import subprocess
 import unittest
 
 from linux_auto_ui.car_launch import (
@@ -109,13 +111,18 @@ class CarLaunchTests(unittest.TestCase):
         for name in (*RAIL_ICONS.values(), "prev", "play", "pause", "next", "volume"):
             self.assertTrue((ICON_DIR / f"{name}.png").is_file(), name)
 
-    def test_hyprland_helper_pins_car_window_titles(self) -> None:
-        root = Path(__file__).resolve().parents[2]
-        text = (root / "pkgbuild" / "hyprland-linux-auto.conf").read_text(encoding="utf-8")
-        self.assertIn("Phone (Car)", text)
-        self.assertIn("Messages (Car)", text)
-        self.assertIn("close-car-window", text)
-        self.assertIn("HEADLESS-1", text)
+    def test_hyprland_rules_cover_the_car_window_titles(self) -> None:
+        lua = next((path for name in ("lua5.4", "lua", "luajit") if (path := shutil.which(name))), None)
+        if lua is None:
+            self.skipTest("no Lua interpreter")
+        here = Path(__file__).resolve().parent
+        rules = here.parents[1] / "pkgbuild" / "hyprland-linux-auto.lua"
+        for output in ([], ["HEADLESS-1"]):
+            proc = subprocess.run(
+                [lua, str(here / "hyprland_rules.lua"), str(rules), *output],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual((proc.stdout, proc.stderr), ("ok\n", ""))
 
 
 if __name__ == "__main__":

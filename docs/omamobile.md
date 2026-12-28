@@ -91,14 +91,18 @@ does not use the car shell, so it has no second-window support.
 
 ## Hyprland
 
-The phone compositor stays on the phone. The car display is a dedicated
-headless output (`HEADLESS-1`). Source the helper so the companion is
-sized for a handset **and** so `Phone (Car)` / `Messages (Car)` windows
-from the one-process omaphone / omamessages apps pin to that car output
-without moving the portrait phone windows:
+The phone's Hyprland stays on the phone, and the car screen is a compositor
+of its own, so no rule is needed for apps that open their car window there.
+Until omaphone and omamessages do ("Car windows" above), their `Phone (Car)`
+and `Messages (Car)` windows open on the phone. This snippet moves them to a
+workspace of their own, so they do not cover the phone.
 
-```
-source = /usr/share/linux-auto/hyprland-linux-auto.conf
+Omamobile ships Hyprland 0.57, which reads Lua only. Add the line at the end
+of `~/.config/hypr/looknfeel.lua`, after the line that loads Omamobile's
+`phone.lua`, because later rules win:
+
+```lua
+dofile("/usr/share/linux-auto/hyprland-linux-auto.lua")
 ```
 
 To preview the car shell on the phone:

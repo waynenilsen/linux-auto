@@ -355,7 +355,7 @@ class PhoneApplication:
         box.append(test)
         box.append(route)
         note = Gtk.Label(
-            label="The car screen is a private Wayland session. Apps launched there cannot see the phone desktop. See /usr/share/linux-auto/hyprland-linux-auto.conf.",
+            label="The car screen is a separate Wayland display. Apps opened there are your own, with your contacts and messages.",
             wrap=True,
             xalign=0,
         )
