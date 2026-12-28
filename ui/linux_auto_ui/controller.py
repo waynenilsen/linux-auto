@@ -319,7 +319,7 @@ def demo_model(width: int = 800, height: int = 480) -> UiModel:
             imported=True,
             mode="custom",
             subject="CN=linux-auto-phone",
-            issuer="CN=Google Automotive Link",
+            issuer="CN=Example Car CA",
             not_after="2028-04-12",
             days_remaining=470,
             key_match=True,

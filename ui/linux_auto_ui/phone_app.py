@@ -278,7 +278,7 @@ class PhoneApplication:
         box.set_margin_bottom(20)
         status = Adw.StatusPage(
             title="No production certificate",
-            description="Desktop simulators work with the built-in identity. Factory radios need a Google Automotive Link certificate and matching key.",
+            description="Desktop simulators work with the built-in identity. Some factory radios accept only a certificate they already trust. If you have one, choose it and its key here.",
             icon_name="dialog-password-symbolic",
         )
         box.append(status)

@@ -57,8 +57,8 @@ def parse_status_lines(text: str) -> CertReport:
         report.kind = CertStatusKind.MISSING
         report.hint = (
             "Desktop simulators work with the built-in self-signed identity. "
-            "A production car needs a Google Automotive Link certificate — "
-            "import the PEM files here."
+            "Some factory radios accept only a certificate they already trust. "
+            "If you have one, import its PEM files here."
         )
         return report
     if report.key_match is False:
@@ -90,7 +90,7 @@ def parse_status_lines(text: str) -> CertReport:
 def _friendly_cert_error(error: str) -> str:
     text = error.lower()
     if "parse certificate" in text:
-        return "That file is not a PEM certificate. Choose the phone certificate, not a ZIP or APK."
+        return "That file is not a PEM certificate. Choose the phone certificate."
     if "parse private key" in text:
         return "That file is not a PEM private key."
     if "does not match" in text:

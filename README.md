@@ -71,7 +71,7 @@ Dep {
 }
 ```
 
-Then run `blood pkg lock`. No `allow_callbacks` and no `grants` are required: `proto`, `zip`, and `uint` are transitive and need no host capabilities. `allow_ffi` is required because the library links OpenSSL (TLS 1.2), X11, Wayland, and Bluetooth C.
+Then run `blood pkg lock`. No `allow_callbacks` and no `grants` are required: `proto` is transitive and needs no host capabilities. `allow_ffi` is required because the library links OpenSSL (TLS 1.2), X11, Wayland, and Bluetooth C.
 
 Call sites that use TLS, certificates, or a phone session must provide the OpenSSL shim:
 
@@ -149,7 +149,7 @@ adb forward tcp:5277 tcp:5277
 
 ## Certificates
 
-Desktop head units, DHU, and the built-in simulator work with the default **self-signed** identity, generated under `/tmp/linux-auto-certs` on first run. Production car head units typically require a user-supplied client certificate and private key (the Google Automotive Link phone certificate) for mutual TLS.
+Desktop head units, DHU, and the built-in simulator work with the default **self-signed** identity, generated under `/tmp/linux-auto-certs` on first run. Some production car head units refuse it and require a certificate they already trust. linux-auto does not ship, download, or recover one: you supply the certificate and private key, and you are responsible for having the right to use them.
 
 Certificate management is **opt-in**. Session commands (`listen`, `usb`, `wireless`, `connect`, `loopback`) keep using the self-signed identity unless you pass `--cert-mode custom` or explicit `--cert` / `--key` paths.
 
@@ -176,22 +176,6 @@ linux-auto listen --cert phone-cert.pem --key phone-key.pem [--ca ca-bundle.pem]
 ```
 
 `--allow-expired-cert` is also accepted on session commands. If a head unit refuses the phone certificate (`bad_certificate`, `unknown_ca`, or AAP `AUTH_COMPLETE` status `-3`) or the system clock disagrees with the certificate (`certificate_expired` / `not_yet_valid`), the session prints a hint pointing at `linux-auto cert status` and `linux-auto cert import`.
-
-## AA key extraction
-
-Most factory head units accept only a phone whose certificate comes from Google. That certificate and its RSA private key are embedded in the Android Auto APK, obfuscated behind a custom KDF and AES-256-CBC. `extract-key` recovers them from an APK, APKM, APKS, XAPK, or a raw `classes*.dex`, entirely offline:
-
-```sh
-./linux-auto extract-key com.google.android.projection.gearhead_*.apkm -o keys/
-./linux-auto extract-key base.apk --stdout > carservice_key.pem
-./linux-auto extract-key --self-test
-```
-
-It scans each DEX for the embedded CarService and Google Automotive Link PEMs and for the salt and AES-256-CBC blob, re-derives the app's KDF (the certificate PEMs plus seven self-mixing rounds), decrypts, and validates the PKCS#8 RSA key (`n == p*q`) against the CarService certificate before writing anything. It writes `carservice_key.pem`, `carservice_cert.pem`, and `gal_ca.pem`.
-
-Options: `-o`/`--out-dir DIR` (default `.`), `--key-name`, `--cert-name`, `--ca-name`, `--dump-bins` (also write `salt.bin` and `enckey.bin`), `--stdout` (print the key PEM on stdout), `--self-test`, and `-v`/`--verbose`. Diagnostics go to stderr; with `--stdout` only the key PEM reaches stdout.
-
-This is the same flow as AARE's `extract_key.py`; see the AARE wiki page "AA key extraction". The Google certificate expires, and head units refuse it after that date. Install the recovered identity in the runtime store with `cert import` (see above), or pass it one-off with `--cert`/`--key`. A self-signed certificate still works on head units that do not check the phone's certificate.
 
 ## Wayland car display
 
