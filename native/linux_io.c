@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 // Non-blocking fd helpers and Bluetooth RFCOMM for the phone transports.
 #define _GNU_SOURCE
 #include <bluetooth/bluetooth.h>

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 // Minimal C++ embedder using the C ABI.
 #include "linux_auto.h"
 

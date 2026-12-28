@@ -154,6 +154,7 @@ def friendly_cli_error(text: str) -> str:
     raw = (text or "").strip()
     mapping = {
         "error 12": "This phone cannot act as a USB accessory. Plug into the car with USB-C, or use wireless.",
+        "error 25": "USB is in use by this phone's SSH and recovery link. Use wireless.",
         "error 13": "Could not reach the car over Bluetooth. Move closer, then tap the car again.",
         "error 10": "Could not open a network connection to the head unit.",
         "error 1": "The certificate could not be used. Open Certificate setup for details.",

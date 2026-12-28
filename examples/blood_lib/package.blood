@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 /// Workspace Path consumer of `linux_auto`. External programs should use the
 /// Git `Dep` documented in the repository README instead of this `.Path`.
 Package {

@@ -274,6 +274,8 @@ class SessionController:
     def disconnect(self) -> None:
         from .car_launch import close_car_windows
 
+        # First: an app that still has a window on the car screen exits with it.
+        close_car_windows()
         proc = self._proc
         self._proc = None
         if proc is not None:
@@ -282,13 +284,12 @@ class SessionController:
                     proc.send_signal(signal.SIGTERM)
             except (OSError, ProcessLookupError, AttributeError):
                 pass
-        close_car_windows()
         self.model.session.state = ConnectionState.IDLE
         self.model.session.error = ""
         self._emit()
 
     def test_display_argv(self) -> list[str]:
-        return [self.cli.binary, "listen", "--port", "5277", "--backend", self.cfg.backend, "--audio", "none"]
+        return [self.cli.binary, "listen", "--bind", "127.0.0.1", "--port", "5277", "--backend", self.cfg.backend, "--audio", "none"]
 
     def route_audio_argv(self) -> list[str]:
         sink = SINK_NAME
@@ -313,13 +314,13 @@ def demo_model(width: int = 800, height: int = 480) -> UiModel:
             sink=SINK_NAME,
             bt_address="AA:BB:CC:11:22:33",
         ),
-        usb=UsbStatus(udc=True, accessory=False, plugged=True, hint="USB-C accessory path is ready."),
+        usb=UsbStatus(udc=True, accessory=True, plugged=True, hint="USB-C accessory path is ready."),
         cert=CertReport(
             kind=CertStatusKind.VALID,
             imported=True,
             mode="custom",
             subject="CN=linux-auto-phone",
-            issuer="CN=Google Automotive Link",
+            issuer="CN=Example Car CA",
             not_after="2028-04-12",
             days_remaining=470,
             key_match=True,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 /* C helpers for the linux-auto Blood C ABI: heap buffers, TLS last-error,
  * and trampolines that invoke embedder callbacks stored as function pointers. */
 #include <stdint.h>

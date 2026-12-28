@@ -1,15 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 // Linux USB gadget phone role for Android Open Accessory (AOA) head units.
 //
 // A car is the USB host. The laptop must be able to act as a USB peripheral
 // (a UDC in /sys/class/udc). This shim:
-//   1. builds a configfs gadget that answers the AOA vendor requests, or
-//   2. opens /dev/usb_accessory, or a FunctionFS bulk pair, when those already exist.
+//   1. opens /dev/usb_accessory when the kernel has it, or
+//   2. on explicit request only, builds a configfs gadget that answers the AOA
+//      vendor requests. A UDC carries one gadget, so this never runs beside
+//      another one: on Omamobile that gadget is the SSH and recovery link.
 //
 // Bulk reads use a 16 KiB buffer: a shorter read drops the rest of a USB transfer.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 #include "usb_defs.h"
+#include <dirent.h>
 #include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -26,7 +32,9 @@
 #define AOA_START 53
 #define AOA_PROTOCOL 2
 
-#define GADGET_DIR "/sys/kernel/config/usb_gadget/linuxauto"
+#define GADGET_ROOT "/sys/kernel/config/usb_gadget"
+#define GADGET_NAME "linuxauto"
+#define GADGET_DIR GADGET_ROOT "/" GADGET_NAME
 #define FFS_DIR "/dev/ffs-linuxauto"
 
 static int ep0 = -1;
@@ -230,15 +238,33 @@ int aoa_poll(void) {
     return (started && ep_out >= 0 && ep_in >= 0) ? 1 : 0;
 }
 
-// mode: 0 auto, 1 /dev/usb_accessory, 2 functionfs gadget.
-// Returns 0 on success.
+// 1 when `root` (a configfs usb_gadget directory) holds a gadget that is not
+// ours. One that is unbound counts too: its owner may be about to bind it again.
+int aoa_other_gadget(const uint8_t *root, size_t root_len) {
+    char path[512];
+    if (!root || root_len == 0 || root_len >= sizeof(path)) return 0;
+    memcpy(path, root, root_len);
+    path[root_len] = 0;
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    int found = 0;
+    struct dirent *e;
+    while (!found && (e = readdir(d))) {
+        found = e->d_name[0] != '.' && strcmp(e->d_name, GADGET_NAME) != 0;
+    }
+    closedir(d);
+    return found;
+}
+
+// mode: 0 or 1 /dev/usb_accessory, 2 functionfs gadget.
+// Returns 0 on success, -1 when there is no transport, -2 when another gadget exists.
 int aoa_open(int mode) {
     aoa_close();
-    if (mode == 0 || mode == 1) {
+    if (mode != 2) {
         accessory_fd = open("/dev/usb_accessory", O_RDWR | O_NONBLOCK);
-        if (accessory_fd >= 0) return 0;
-        if (mode == 1) return -1;
+        return accessory_fd >= 0 ? 0 : -1;
     }
+    if (aoa_other_gadget((const uint8_t *)GADGET_ROOT, strlen(GADGET_ROOT))) return -2;
     char udc[128];
     if (read_first_udc(udc, sizeof(udc)) != 0) return -1;
     if (setup_configfs(udc) != 0) return -1;

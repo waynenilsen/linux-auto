@@ -3,7 +3,7 @@
 # the static archive is produced from a libs-free copy of the root manifest.
 
 PREFIX ?= /usr/local
-VERSION ?= 0.1.0
+VERSION ?= 0.3.0
 BLOOD ?= blood
 CC ?= cc
 CXX ?= c++
@@ -31,7 +31,7 @@ all: cli lib pc
 
 cli: $(CLI)
 
-$(CLI):
+$(CLI): $(wildcard *.blood cli/*.blood native/*.c native/*.h native/protocols/*)
 	$(BLOOD) build linux_auto.cli.main -o $(CLI)
 
 lib: $(SO) $(A)
@@ -44,7 +44,7 @@ $(SO): $(CABI_SRC)
 
 $(A): $(CABI_SRC)
 	mkdir -p $(LIBDIR) $(BUILDDIR)
-	cp package.blood $(BUILDDIR)/package.blood.with-libs
+	cp -p package.blood $(BUILDDIR)/package.blood.with-libs
 	python3 -c "import pathlib; p=pathlib.Path('package.blood'); t=p.read_text(); s=t.find('libs: ['); e=t.find(']', s); p.write_text(t[:s]+'libs: []'+t[e+1:] if s>=0 and e>s else t)"
 	$(BLOOD) build linux_auto.cabi --emit staticlib --rt-prefix la -o $(A); status=$$?; \
 	  mv $(BUILDDIR)/package.blood.with-libs package.blood; \
@@ -120,7 +120,6 @@ install: cli lib pc
 	  $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps \
 	  $(DESTDIR)$(PREFIX)/lib/systemd/user \
 	  $(DESTDIR)$(PREFIX)/lib/udev/rules.d \
-	  $(DESTDIR)$(PREFIX)/lib/udev \
 	  $(DESTDIR)$(PREFIX)/share/licenses/linux-auto \
 	  $(DESTDIR)$(PREFIX)/share/doc/linux-auto
 	install -m 755 $(CLI) $(DESTDIR)$(PREFIX)/bin/linux-auto
@@ -135,9 +134,10 @@ install: cli lib pc
 	install -m 644 pkgbuild/linux-auto.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/linux-auto.svg
 	install -m 644 pkgbuild/linux-auto.service $(DESTDIR)$(PREFIX)/lib/systemd/user/linux-auto.service
 	install -m 644 pkgbuild/99-linux-auto-aoa.rules $(DESTDIR)$(PREFIX)/lib/udev/rules.d/99-linux-auto-aoa.rules
-	install -m 755 pkgbuild/linux-auto-udev.sh $(DESTDIR)$(PREFIX)/lib/udev/linux-auto
-	install -m 644 pkgbuild/hyprland-linux-auto.conf $(DESTDIR)$(PREFIX)/share/linux-auto/hyprland-linux-auto.conf
+	install -m 644 pkgbuild/hyprland-linux-auto.lua $(DESTDIR)$(PREFIX)/share/linux-auto/hyprland-linux-auto.lua
 	install -m 644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/linux-auto/LICENSE
+	install -m 644 LICENSES/MIT.txt $(DESTDIR)$(PREFIX)/share/licenses/linux-auto/MIT.txt
+	install -m 644 docs/provenance.md $(DESTDIR)$(PREFIX)/share/doc/linux-auto/provenance.md
 	install -m 644 README.md $(DESTDIR)$(PREFIX)/share/doc/linux-auto/README.md
 	install -m 644 docs/omamobile.md $(DESTDIR)$(PREFIX)/share/doc/linux-auto/omamobile.md
 

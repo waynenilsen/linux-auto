@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 // Child-process slots for the virtual display, encoder, and audio capture.
 // argv and env are NUL-separated byte strings. An empty env inherits the parent.
 #define _GNU_SOURCE
@@ -196,6 +199,57 @@ void proc_stop(int slot) {
     slots[slot].out_fd = -1;
     slots[slot].in_fd = -1;
     slots[slot].used = 0;
+}
+
+int proc_running(void) {
+    int n = 0;
+    for (int i = 0; i < PROC_SLOTS; i++) {
+        if (slots[i].used) n++;
+    }
+    return n;
+}
+
+// Newest first: clients before the compositor they are connected to.
+void proc_stop_all(void) {
+    for (int i = PROC_SLOTS - 1; i >= 0; i--) proc_stop(i);
+}
+
+static volatile sig_atomic_t stop_requested = 0;
+
+static void kill_all_and_exit(int sig) {
+    for (int i = PROC_SLOTS - 1; i >= 0; i--) {
+        if (slots[i].used && slots[i].pid > 0) kill(-slots[i].pid, SIGKILL);
+    }
+    _exit(128 + sig);
+}
+
+static void on_stop_signal(int sig) {
+    if (stop_requested || sig == SIGALRM) kill_all_and_exit(sig == SIGALRM ? SIGTERM : sig);
+    if (proc_running() == 0) {
+        signal(sig, SIG_DFL);
+        raise(sig);
+        return;
+    }
+    stop_requested = 1;
+    // The session loop normally finishes well before this.
+    alarm(8);
+}
+
+// SIGTERM and SIGINT set a flag for the session loop while children run, and
+// end the process at once when none do. A second signal does not wait.
+void proc_watch_signals(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_stop_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGALRM, &sa, NULL);
+}
+
+int proc_stop_requested(void) {
+    return stop_requested;
 }
 
 // Local stream pair for wired-style loopback when no USB gadget is present.

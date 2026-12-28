@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2018 f1x.studio (Michal Szwaj) and the OpenCarDev community
+// SPDX-FileCopyrightText: 2026 The AARE authors (https://github.com/prototux/AARE)
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+// Derived from AARE and its aasdk protobuf definitions. See docs/provenance.md.
 namespace linux_auto.session
 
 @derive(Copy, Eq, Show)
@@ -11,6 +16,8 @@ pub const ERR_AUTH: u16 = 3
 pub const ERR_TLS_BAD_CERT: u16 = 4
 pub const ERR_TLS_CLOCK: u16 = 5
 pub const ERR_TLS_DROP: u16 = 6
+/// The head unit presented no certificate, or one that `--peer-ca` does not cover.
+pub const ERR_PEER: u16 = 7
 
 pub const ST_VERSION: u8 = 0
 pub const ST_HANDSHAKE: u8 = 1
@@ -24,6 +31,7 @@ pub struct Phone {
     pub tls_id: i32
     pub state: u8
     pub tls_up: bool
+    pub peer_required: bool
     pub inbox: std.bytes.Bytes
     pub partial: Map<u8, linux_auto.frame.Partial>
     pub outbox: std.bytes.Bytes
@@ -102,7 +110,9 @@ pub fn classify_auth(status: i32) -> u16 {
 }
 
 pub fn failure_hint(p: Phone) -> str {
-    if p.last_error == ERR_TLS_BAD_CERT || p.auth_status == -3 {
+    if p.last_error == ERR_PEER {
+        "refused the head unit: its certificate is missing or not covered by --peer-ca."
+    } else if p.last_error == ERR_TLS_BAD_CERT || p.auth_status == -3 {
         let alert = linux_auto.tls.alert_name(p.tls_alert)
         "head unit refused the phone certificate (TLS alert $alert / AAP status ${p.auth_status}). Import a production identity: linux-auto cert import --cert <cert.pem> --key <key.pem>. See linux-auto cert status."
     } else if p.last_error == ERR_TLS_CLOCK || p.tls_alert == linux_auto.tls.ALERT_CERTIFICATE_EXPIRED {
@@ -126,6 +136,7 @@ pub fn Phone.open_ca(cert: [u8], key: [u8], ca: [u8]) -> Phone needs { linux_aut
         tls_id: tls.id,
         state: ST_VERSION,
         tls_up: false,
+        peer_required: false,
         inbox: std.bytes.Bytes.new(),
         partial: Map.new(),
         outbox: std.bytes.Bytes.new(),
@@ -186,6 +197,13 @@ pub fn Phone.open_ca(cert: [u8], key: [u8], ca: [u8]) -> Phone needs { linux_aut
         label: "linux-auto",
         device_name: "Linux Auto",
     }
+}
+
+/// Refuse every head unit whose certificate does not chain to, or equal, one
+/// in `ca_pem`. Call before feeding any bytes.
+pub fn Phone.require_peer(mut p: Phone, ca_pem: [u8]) -> () needs { linux_auto.tls.Native } fails { linux_auto.tls.Error } {
+    linux_auto.tls.require_peer(tls_of(p), ca_pem)?
+    p.peer_required = true
 }
 
 fn tls_of(p: Phone) -> linux_auto.tls.Session {
@@ -393,7 +411,23 @@ fn on_input(mut p: Phone, body: [u8]) {
     }
 }
 
+/// Whether `msg` may be acted on. Only version, TLS, auth, ping and bye-bye
+/// belong before TLS is up, and after that plaintext is dropped: otherwise a
+/// peer could skip the handshake and with it any certificate check.
+fn acceptable(p: Phone, msg: linux_auto.frame.Message) -> bool {
+    let on_control = msg.channel == 0 && !msg.control
+    if !p.tls_up {
+        return on_control && (msg.id == linux_auto.ids.VERSION_REQUEST || msg.id == linux_auto.ids.ENCAPSULATED_SSL
+            || msg.id == linux_auto.ids.AUTH_COMPLETE || msg.id == linux_auto.ids.PING_REQUEST
+            || msg.id == linux_auto.ids.BYEBYE_REQUEST)
+    }
+    if msg.encrypted { return true }
+    // Some head units send service discovery unencrypted.
+    !p.peer_required && on_control && p.state == ST_DISCOVERY && msg.id == linux_auto.ids.SERVICE_DISCOVERY_RESPONSE
+}
+
 fn handle(mut p: Phone, msg: linux_auto.frame.Message) -> () needs { linux_auto.tls.Native } fails { Error } {
+    if !acceptable(p, msg) { return }
     if msg.channel == 0 && !msg.control {
         match msg.id {
             linux_auto.ids.VERSION_REQUEST => {
@@ -409,7 +443,7 @@ fn handle(mut p: Phone, msg: linux_auto.frame.Message) -> () needs { linux_auto.
             linux_auto.ids.ENCAPSULATED_SSL => {
                 let out = linux_auto.tls.handshake(tls_of(p), msg.body.view_of()) ?? {
                     p.tls_alert = linux_auto.tls.last_alert(tls_of(p))
-                    p.last_error = classify_alert(p.tls_alert)
+                    p.last_error = if linux_auto.tls.peer_rejected(tls_of(p)) { ERR_PEER } else { classify_alert(p.tls_alert) }
                     fail Error { code: p.last_error }
                 }
                 if out.len() > 0 {
@@ -423,6 +457,10 @@ fn handle(mut p: Phone, msg: linux_auto.frame.Message) -> () needs { linux_auto.
                 if status != 0 {
                     p.last_error = classify_auth(status)
                     fail Error { code: p.last_error }
+                }
+                if !linux_auto.tls.done(tls_of(p)) {
+                    p.last_error = ERR_TLS
+                    fail Error { code: ERR_TLS }
                 }
                 p.tls_up = true
                 p.state = ST_DISCOVERY

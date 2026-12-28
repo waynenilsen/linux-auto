@@ -2,7 +2,7 @@
 
 `linux-auto` is a Linux reimplementation of the phone side of Android Auto, written in [Blood](https://github.com/anomalyco/blood). A car head unit, or a desktop head-unit simulator, sees this machine as the phone. The negotiated display is a dedicated second screen: a headless Wayland session by default when a wlroots compositor is installed, or Xvfb plus XFCE. The car surface is touch-only: taps, holds, drags, and scrolls are injected into that screen. The laptop keyboard stays on the primary display. This program does not start an on-screen keyboard. It does not steal windows from the laptop's existing desktop.
 
-The protocol follows the phone role in [AARE](https://github.com/prototux/AARE): version negotiation, TLS 1.2 inside `ENCAPSULATED_SSL`, service discovery, H.264 video, touch input, sensors, Audio Focus, and PCM or AAC-LC audio.
+The protocol code is derived from the phone role in [AARE](https://github.com/prototux/AARE) and its [aasdk](https://github.com/opencardev/aasdk) message definitions, both GPL-3.0-or-later, and so is linux-auto (see [License](#license)). It covers version negotiation, TLS 1.2 inside `ENCAPSULATED_SSL`, service discovery, H.264 video, touch input, sensors, Audio Focus, and PCM or AAC-LC audio.
 
 ## Blood
 
@@ -33,11 +33,12 @@ Wireless share a Bluetooth car picker. Certificates import through a
 sheet, not a terminal. A dedicated **car viewport shell**
 (`linux-auto-car-shell`) fills the headless Wayland output the daemon
 starts for the head unit — left rail, glanceable 800×480 / 1280×720
-dashboard, MPRIS transport. Phone launches `omaphone --car` (or D-Bus
-`open-car-window` on `org.omamobile.Phone`); Messages does the same for
-`omamessages` / `org.omamobile.Messages`; Maps uses `gnome-maps --new-window`.
-Hyprland rules pin windows titled `Phone (Car)` and `Messages (Car)` to
-the car output. Disconnect sends `close-car-window`.
+dashboard, MPRIS transport. It runs in your own session (same D-Bus, settings
+and data), so Phone's `omaphone --car` is a second window of the running app
+and not a second copy; Messages does the same with `omamessages --car`; Maps
+uses `gnome-maps --new-window`.
+Disconnect sends `close-car-window`. A Hyprland Lua snippet keeps car windows
+off the phone screen if an app opens them there.
 
 ```sh
 linux-auto-ui
@@ -46,7 +47,7 @@ linux-auto-ui --print-car-env --width 1280 --height 720
 ```
 
 Arch packaging lives in `pkgbuild/PKGBUILD` (`aarch64` and `x86_64`).
-The three-file drop-in for `omamobile/omamobile` is `contrib/omamobile/`
+The drop-in for `omamobile/omamobile` is `contrib/omamobile/`
 (copy to `packages/linux-auto/` after tagging `vX.Y.Z`). Blood 0.0.22
 publishes `linux-arm64` compiler archives; the UI is Python + PyGObject.
 See [docs/omamobile.md](docs/omamobile.md).
@@ -57,21 +58,21 @@ Blood 0.0.22 is pre-alpha. Its TLS stack speaks TLS 1.3 and has no client certif
 
 ## Using from Blood
 
-A Blood program can depend on this repository as a Git package. After `v0.1.0` is tagged on `main`, this is the compiler-verified `Dep` (Blood 0.0.22):
+A Blood program can depend on this repository as a Git package. After `v0.3.0` is tagged on `main`, this is the compiler-verified `Dep` (Blood 0.0.22):
 
 ```blood
 Dep {
     name: "linux_auto"
     source: .Git {
         url: "https://github.com/waynenilsen/linux-auto.git"
-        tag: "v0.1.0"
+        tag: "v0.3.0"
     }
     allow_ffi: true
     caps: [.Clock, .Db, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
 }
 ```
 
-Then run `blood pkg lock`. No `allow_callbacks` and no `grants` are required: `proto`, `zip`, and `uint` are transitive and need no host capabilities. `allow_ffi` is required because the library links OpenSSL (TLS 1.2), X11, Wayland, and Bluetooth C.
+Then run `blood pkg lock`. No `allow_callbacks` and no `grants` are required: `proto` is transitive and needs no host capabilities. `allow_ffi` is required because the library links OpenSSL (TLS 1.2), X11, Wayland, and Bluetooth C.
 
 Call sites that use TLS, certificates, or a phone session must provide the OpenSSL shim:
 
@@ -120,7 +121,7 @@ Runtime tools used by the daemon: `labwc` or `sway` plus `wlr-randr`/`grim`/`wf-
 
 ## Desktop head unit
 
-The phone listens on TCP 5277, which is what `aare-headunit` and the Desktop Head Unit expect.
+`listen` serves TCP 5277, which is what `aare-headunit` and the Desktop Head Unit expect. It binds `127.0.0.1`, so only programs on this machine can connect.
 
 ```sh
 ./linux-auto listen --port 5277
@@ -147,9 +148,27 @@ ADB forwarding, when the head unit talks to a device that already has the port:
 adb forward tcp:5277 tcp:5277
 ```
 
+### Listening on a network
+
+Whoever connects sees the car screen and can send touches to it. `listen` therefore refuses any address outside `127.0.0.0/8` unless you also say which head unit may connect:
+
+```sh
+linux-auto listen --bind 192.168.1.20 --peer-ca head-unit.pem
+```
+
+`--peer-ca` takes a PEM file with the head unit's own certificate, or the CA that signed it. The TLS handshake must prove that identity before any video, audio or touch is exchanged, and plaintext messages are dropped after it. A head unit that fails the check is disconnected and `listen` keeps waiting. `--peer-ca` also works with `usb` and `wireless`. Without it those accept any head unit, because the cable or the paired Bluetooth radio picks the car.
+
+To try it with the simulator, which keeps its certificate in `--cert-dir`:
+
+```sh
+linux-auto hu-sim --cert-dir /tmp/sim              # creates /tmp/sim/hu/phone-cert.pem
+linux-auto listen --bind 0.0.0.0 --peer-ca /tmp/sim/hu/phone-cert.pem
+linux-auto hu-sim --host 192.168.1.20 --cert-dir /tmp/sim
+```
+
 ## Certificates
 
-Desktop head units, DHU, and the built-in simulator work with the default **self-signed** identity, generated under `/tmp/linux-auto-certs` on first run. Production car head units typically require a user-supplied client certificate and private key (the Google Automotive Link phone certificate) for mutual TLS.
+Desktop head units, DHU, and the built-in simulator work with the default **self-signed** identity, generated under `/tmp/linux-auto-certs` on first run. Some production car head units refuse it and require a certificate they already trust. linux-auto does not ship, download, or recover one: you supply the certificate and private key, and you are responsible for having the right to use them.
 
 Certificate management is **opt-in**. Session commands (`listen`, `usb`, `wireless`, `connect`, `loopback`) keep using the self-signed identity unless you pass `--cert-mode custom` or explicit `--cert` / `--key` paths.
 
@@ -177,35 +196,19 @@ linux-auto listen --cert phone-cert.pem --key phone-key.pem [--ca ca-bundle.pem]
 
 `--allow-expired-cert` is also accepted on session commands. If a head unit refuses the phone certificate (`bad_certificate`, `unknown_ca`, or AAP `AUTH_COMPLETE` status `-3`) or the system clock disagrees with the certificate (`certificate_expired` / `not_yet_valid`), the session prints a hint pointing at `linux-auto cert status` and `linux-auto cert import`.
 
-## AA key extraction
-
-Most factory head units accept only a phone whose certificate comes from Google. That certificate and its RSA private key are embedded in the Android Auto APK, obfuscated behind a custom KDF and AES-256-CBC. `extract-key` recovers them from an APK, APKM, APKS, XAPK, or a raw `classes*.dex`, entirely offline:
-
-```sh
-./linux-auto extract-key com.google.android.projection.gearhead_*.apkm -o keys/
-./linux-auto extract-key base.apk --stdout > carservice_key.pem
-./linux-auto extract-key --self-test
-```
-
-It scans each DEX for the embedded CarService and Google Automotive Link PEMs and for the salt and AES-256-CBC blob, re-derives the app's KDF (the certificate PEMs plus seven self-mixing rounds), decrypts, and validates the PKCS#8 RSA key (`n == p*q`) against the CarService certificate before writing anything. It writes `carservice_key.pem`, `carservice_cert.pem`, and `gal_ca.pem`.
-
-Options: `-o`/`--out-dir DIR` (default `.`), `--key-name`, `--cert-name`, `--ca-name`, `--dump-bins` (also write `salt.bin` and `enckey.bin`), `--stdout` (print the key PEM on stdout), `--self-test`, and `-v`/`--verbose`. Diagnostics go to stderr; with `--stdout` only the key PEM reaches stdout.
-
-This is the same flow as AARE's `extract_key.py`; see the AARE wiki page "AA key extraction". The Google certificate expires, and head units refuse it after that date. Install the recovered identity in the runtime store with `cert import` (see above), or pass it one-off with `--cert`/`--key`. A self-signed certificate still works on head units that do not check the phone's certificate.
-
 ## Wayland car display
 
-The Wayland backend is a private session, not an extra output on the laptop's compositor. It is meant for modern Wayland-only machines (GNOME, KDE Plasma, Hyprland, Sway, Ubuntu's default session) where X11 capture would fail.
+The Wayland backend is a separate compositor, not an extra output on the desktop's. It is meant for modern Wayland-only machines (GNOME, KDE Plasma, Hyprland, Sway, Ubuntu's default session) where X11 capture would fail.
 
 After the head unit opens the video channel:
 
-1. `linux-auto` creates an isolated `XDG_RUNTIME_DIR` and starts `labwc` with `WLR_BACKENDS=headless` (or `sway` with a generated config).
+1. `linux-auto` starts `labwc` with a runtime directory of its own with `WLR_BACKENDS=headless` (or `sway` with a generated config).
 2. `wlr-randr` sets `HEADLESS-1` to the negotiated width, height, and fractional scale (`dpi / 160`, so 160→1.0, 240→1.5, 320→2.0).
 3. A touch-friendly `car-ui` client fills that output: large Apps control, 56 px bar, no on-screen keyboard.
 4. `wf-recorder` or native `wlr-screencopy` captures the physical framebuffer as H.264 Annex B with SPS/PPS on keyframes.
 5. Incoming AAP touch is injected with `wlr-virtual-pointer` using absolute motion over the video extent, so fractional scale stays correct. Extra contacts become extra virtual pointers. Hardware keys use `virtual-keyboard`. Rotary events become wheel axis steps.
 
-Apps launched inside that session see only that `WAYLAND_DISPLAY`. They cannot reach the laptop's compositor.
+Apps launched on that screen run in your session: same D-Bus, settings and data, with `WAYLAND_DISPLAY` set to the car compositor. This separates the display, and is not a sandbox.
 
 ## X11 car display
 
@@ -252,9 +255,12 @@ Wired Android Auto is the first transport. The car is the USB host. This machine
 ```sh
 ./linux-auto usb-status
 ./linux-auto usb
+sudo ./linux-auto usb --mode gadget
 ```
 
-`usb` tries `/dev/usb_accessory` first, then builds a configfs FunctionFS gadget:
+`usb` opens `/dev/usb_accessory`, for kernels that provide it, and touches nothing else. Without that device it exits with status 69.
+
+`usb --mode gadget` instead builds a configfs FunctionFS gadget:
 
 - vendor `0x18d1`, product `0x2d00`
 - manufacturer `Android`, product `Android Auto`
@@ -262,7 +268,7 @@ Wired Android Auto is the first transport. The car is the USB host. This machine
 - bulk reads of at least 16 KiB
 - one AAP frame per bulk write
 
-The process needs permission to write configfs and to bind the UDC, typically root. Load `libcomposite` and `usb_f_fs` if the kernel ships them as modules.
+That needs root, a free UDC, and `libcomposite` and `usb_f_fs` if the kernel ships them as modules. It is refused while any other gadget exists in configfs, because a UDC carries only one: on Omamobile that is the SSH and recovery link. See [docs/omamobile.md](docs/omamobile.md).
 
 This development VM has no UDC and no `/dev/usb_accessory`. The gadget path is implemented; hardware bring-up has to happen on a machine with a peripheral-mode controller. The same framing rule is covered without USB by:
 
@@ -395,3 +401,9 @@ Covered paths: AAP framing and fragmentation, protobuf discovery and touch repor
 - The car display is a dedicated session (headless Wayland or a separate X display). It is not added as an output of the laptop's existing desktop, and windows cannot be dragged from the laptop onto the car screen.
 - Wayland capture needs a wlroots compositor. GNOME/KDE are not used as the car display; they stay on the laptop.
 - Sensor support answers night-mode and driving-status requests. It does not read a real GPS.
+
+## License
+
+GPL-3.0-or-later, see [LICENSE](LICENSE). The UI, tests for it, and packaging files are MIT, and the Wayland protocol files keep their own MIT-style notices, as each file says. A program that links `liblinux_auto` or imports the Blood package must be distributed under GPL-compatible terms.
+
+[docs/provenance.md](docs/provenance.md) lists where the protocol code comes from, file by file. Releases up to v0.2.0 were labelled MIT by mistake.

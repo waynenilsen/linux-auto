@@ -29,7 +29,7 @@ class ControllerTests(unittest.TestCase):
             self.calls.append(tuple(argv))
             cmd = argv[1] if len(argv) > 1 else ""
             if cmd == "usb-status":
-                return CliResult(0, "udc=true\naccessory=false\n", "")
+                return CliResult(0, "udc=true\naccessory=true\n", "")
             if cmd == "cert":
                 return CliResult(0, "mode: self-signed\nimported: no\n", "")
             return CliResult(0, "", "")

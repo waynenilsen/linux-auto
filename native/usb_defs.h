@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 // USB chapter-9 / FunctionFS layout used by native/usb_aoa.c.
 // Local copies so Blood can compile this file for a fetched package:
 // external FFI is built with -fno-gnu-inline-asm, and linux/usb/ch9.h

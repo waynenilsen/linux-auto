@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 // wlr-screencopy grabber: writes packed bgr0 frames to stdout for ffmpeg.
 #define _GNU_SOURCE
 #include "protocols/wlr-screencopy-unstable-v1-client-protocol.h"

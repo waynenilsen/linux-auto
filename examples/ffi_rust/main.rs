@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 //! Hand-written `extern "C"` bindings matching `include/linux_auto.h`.
 //! Build: `rustc examples/ffi_rust/main.rs -o examples/ffi_rust/demo -L lib -llinux_auto`
 

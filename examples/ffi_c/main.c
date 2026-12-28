@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 /* Minimal C embedder: version, config, AAP encode, phone session lifecycle. */
 #include "linux_auto.h"
 

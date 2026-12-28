@@ -21,7 +21,7 @@ key: /home/me/.config/linux-auto/certs/key.pem
 ca: (none)
 key mode: 0600
 subject: CN=linux-auto-phone
-issuer: CN=Google Automotive Link
+issuer: CN=Example Car CA
 notBefore: 2024-01-01
 notAfter: 2028-04-12
 days remaining: 470
@@ -45,7 +45,8 @@ class CertTests(unittest.TestCase):
         report = parse_status_lines(MISSING)
         self.assertEqual(report.kind, CertStatusKind.MISSING)
         self.assertFalse(report.imported)
-        self.assertIn("Google", report.hint)
+        self.assertIn("certificate they already trust", report.hint)
+        self.assertNotIn("Google", report.hint)
 
     def test_valid(self) -> None:
         report = parse_status_lines(VALID)

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
 namespace linux_auto.native
 
 pub shareable extern service X11 {
@@ -26,6 +28,10 @@ pub shareable extern service Io {
     fn proc_write(slot: i32, buf: [u8]) -> i32 = "proc_write"
     fn proc_stop(slot: i32) = "proc_stop"
     fn proc_alive(slot: i32) -> i32 = "proc_alive"
+    fn proc_running() -> i32 = "proc_running"
+    fn proc_stop_all() = "proc_stop_all"
+    fn proc_watch_signals() = "proc_watch_signals"
+    fn proc_stop_requested() -> i32 = "proc_stop_requested"
     fn linux_socketpair() -> i32 = "linux_socketpair"
     fn linux_socketpair_end(which: i32) -> i32 = "linux_socketpair_end"
 }
@@ -49,6 +55,7 @@ pub shareable extern service Wayland {
 
 pub shareable extern service Usb {
     fn aoa_open(mode: i32) -> i32 = "aoa_open"
+    fn aoa_other_gadget(root: [u8]) -> i32 = "aoa_other_gadget"
     fn aoa_ready() -> i32 = "aoa_ready"
     fn aoa_read(mut buf: [u8]) -> i32 = "aoa_read"
     fn aoa_write(buf: [u8]) -> i32 = "aoa_write"

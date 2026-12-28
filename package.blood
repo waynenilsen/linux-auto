@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 /// Blood library for the Android Auto phone stack (`namespace linux_auto`).
 ///
 /// This root package is what Git consumers fetch. The CLI and C ABI live in
@@ -7,8 +10,8 @@
 /// Consumers must set `allow_ffi: true` (OpenSSL TLS 1.2 plus native I/O).
 Package {
     name: "linux_auto"
-    version: "0.1.0"
-    deps: [Dep { name: "proto", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "uint", source: .Blood }]
+    version: "0.3.0"
+    deps: [Dep { name: "proto", source: .Blood }]
     ffi: Ffi {
         symbols: [
             "aap_tls_new",
@@ -19,6 +22,8 @@ Package {
             "aap_tls_encrypt",
             "aap_tls_decrypt",
             "aap_tls_last_alert",
+            "aap_tls_require_peer",
+            "aap_tls_peer_rejected",
             "aap_cert_inspect",
             "x11_open",
             "x11_close",
@@ -55,10 +60,15 @@ Package {
             "proc_read",
             "proc_write",
             "proc_stop",
+            "proc_running",
+            "proc_stop_all",
+            "proc_watch_signals",
+            "proc_stop_requested",
             "proc_alive",
             "linux_socketpair",
             "linux_socketpair_end",
             "aoa_open",
+            "aoa_other_gadget",
             "aoa_ready",
             "aoa_read",
             "aoa_write",

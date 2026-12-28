@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
 namespace linux_auto.link
 
 @derive(Copy, Eq, Show)
@@ -139,8 +141,24 @@ fn finish_fd(move fd: std.os.Fd) -> i32 needs { std.sys.Net } fails { std.sys.Io
     raw
 }
 
-pub fn listen(port: u16) -> (i32, u16) needs { std.sys.Net } fails { std.sys.IoError } {
-    let listener = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port), std.sys.ListenOptions {})?
+pub const LOOPBACK: str = "127.0.0.1"
+
+/// Whether `host` is an IPv4 address in 127.0.0.0/8.
+pub fn is_loopback(host: str) -> bool fails { std.Malformed } {
+    let ip = std.sys.Ipv4Addr.parse(host)?
+    ip.octets()[0] == 127
+}
+
+/// Listen on this machine only. Port 0 picks a free one.
+pub fn listen(port: u16) -> (i32, u16) needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    listen_on(LOOPBACK, port)?
+}
+
+/// Listen on one IPv4 address. `0.0.0.0` is every interface: whoever can reach
+/// it can see and touch the car screen unless the session requires a peer.
+pub fn listen_on(host: str, port: u16) -> (i32, u16) needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let ip = std.sys.Ipv4Addr.parse(host)?
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(ip, port), std.sys.ListenOptions {})?
     let raw = finish_fd(move listener)?
     let fd = std.os.from_raw(raw)
     let bound = try {

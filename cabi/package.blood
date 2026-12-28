@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+
 /// C ABI (`@export` `la_*`) over the `linux_auto` Blood library.
 /// Blood programs should depend on `linux_auto`, not this member.
 Package {
     name: "linux_auto.cabi"
-    version: "0.1.0"
+    version: "0.3.0"
     deps: [
         Dep {
             name: "linux_auto"

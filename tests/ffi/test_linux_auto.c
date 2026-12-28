@@ -1,7 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
 #include "linux_auto.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 
 static int g_video;
 static int g_touch;
@@ -248,7 +253,18 @@ static int test_tcp_and_usb(void) {
     uint16_t bound = 0;
     CHECK_OK(la_tcp_listen(0, &fd, &bound));
     CHECK(fd >= 0 && bound != 0);
+    struct sockaddr_in addr;
+    socklen_t addr_len = sizeof addr;
+    CHECK(getsockname(fd, (struct sockaddr *)&addr, &addr_len) == 0);
+    CHECK(addr.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
     CHECK_OK(la_fd_close(fd));
+
+    CHECK_OK(la_tcp_listen_on("0.0.0.0", 0, &fd, &bound));
+    addr_len = sizeof addr;
+    CHECK(getsockname(fd, (struct sockaddr *)&addr, &addr_len) == 0);
+    CHECK(addr.sin_addr.s_addr == htonl(INADDR_ANY));
+    CHECK_OK(la_fd_close(fd));
+    CHECK(la_tcp_listen_on("not-an-address", 0, &fd, &bound) != LA_OK);
 
     bool udc = true;
     bool accessory = true;

@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
 Package {
     name: "linux_auto.cli"
-    version: "0.1.0"
+    version: "0.3.0"
     entry: "linux_auto.cli.main"
     deps: [
         Dep {

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
 namespace linux_auto.daemon
 
 @derive(Copy, Eq, Show)
@@ -17,6 +19,8 @@ pub struct Options {
     pub cert_dir: str
     pub cert_mode: str
     pub allow_expired: bool
+    /// PEM file of certificates the head unit must match. Empty accepts any head unit.
+    pub peer_ca: str
     pub seconds: u32
     pub audio: linux_auto.audio.Choice
     pub audio_codec: linux_auto.audio.CodecPref
@@ -35,10 +39,47 @@ pub fn Options.defaults() -> Options {
         cert_dir: "/tmp/linux-auto-certs",
         cert_mode: "self-signed",
         allow_expired: false,
+        peer_ca: "",
         seconds: 0,
         audio: .Auto,
         audio_codec: .Auto,
     }
+}
+
+pub const ERR_NO_USB: u16 = 12
+pub const ERR_BIND_OPEN: u16 = 22
+pub const ERR_BIND_ADDR: u16 = 23
+pub const ERR_PEER_CA: u16 = 24
+pub const ERR_GADGET_IN_USE: u16 = 25
+
+/// Process exit status for "wired USB cannot work here", sysexits' EX_UNAVAILABLE.
+/// linux-auto.service lists it in RestartPreventExitStatus, so keep them equal.
+pub const EXIT_NO_USB: u8 = 69
+
+pub fn exit_status(code: u16) -> u8 {
+    if code == ERR_NO_USB || code == ERR_GADGET_IN_USE { EXIT_NO_USB } else { 1 }
+}
+
+/// A head unit that must identify itself gets this long to finish TLS.
+const PEER_HANDSHAKE_MS: u64 = 10000
+
+/// SIGTERM or SIGINT arrived while a car screen was up. See `watch_signals`.
+fn stopping() -> bool needs { linux_auto.native.Io } {
+    linux_auto.native.Io.proc_stop_requested() != 0
+}
+
+/// Let SIGTERM and SIGINT end a session in order: car windows, then compositor.
+/// For a program's `main` only, since it replaces the process's handlers.
+pub fn watch_signals() needs { linux_auto.native.Io } {
+    linux_auto.native.Io.proc_watch_signals()
+}
+
+/// End whatever a failed session left running, in the same order.
+pub fn release() needs { linux_auto.native.Io, linux_auto.native.Wayland, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if linux_auto.native.Io.proc_running() == 0 { return }
+    linux_auto.display.close_car_windows()
+    linux_auto.native.Wayland.car_ui_stop()
+    linux_auto.native.Io.proc_stop_all()
 }
 
 fn now_ms() -> u64 needs { std.sys.Clock } {
@@ -80,6 +121,10 @@ fn open_phone(id: linux_auto.certs.Identity, opt: Options) -> linux_auto.session
         linux_auto.session.Phone.open(id.cert_pem.view_of(), id.key_pem.view_of()) ?? { fail Error { code: 11 } }
     } else {
         linux_auto.session.Phone.open_ca(id.cert_pem.view_of(), id.key_pem.view_of(), id.ca_pem.view_of()) ?? { fail Error { code: 11 } }
+    }
+    if !opt.peer_ca.is_empty() {
+        let pem = std.sys.Fs.read(opt.peer_ca) ?? { fail Error { code: ERR_PEER_CA } }
+        linux_auto.session.Phone.require_peer(mut phone, pem.view_of()) ?? { fail Error { code: ERR_PEER_CA } }
     }
     phone.codec_pref = linux_auto.audio.CodecPref.to_id(opt.audio_codec)
     phone.aac_ok = linux_auto.audio.aac_encoder_available()
@@ -141,7 +186,7 @@ fn Media.idle() -> Media {
         screen: linux_auto.display.Screen {
             kind: .X11,
             display: "", output: "", width: 0, height: 0, dpi: 0, scale_milli: 1000,
-            root: "", bus: "", env: [], slots: [],
+            root: "", env: [], slots: [],
         },
         enc_on: false,
         enc: linux_auto.capture.Encoder { slot: -1, buf: std.bytes.Bytes.new(), width: 0, height: 0, fps: 0 },
@@ -193,7 +238,7 @@ fn Media.stop(mut m: Media) needs { linux_auto.native.Io, linux_auto.native.X11,
 
 fn Media.ensure_audio(mut m: Media, phone: linux_auto.session.Phone, audio: linux_auto.audio.Choice) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, linux_auto.native.Io } {
     if m.audio_on || !phone.audio_open { return }
-    let env = if m.screen_on { m.screen.env.clone() } else { linux_auto.child.base_env() }
+    let env = linux_auto.child.session_env()
     let rate = if phone.audio_rate == 0 { 48000 } else { phone.audio_rate }
     let ch = if phone.audio_channels == 0 { 2 } else { phone.audio_channels }
     m.audio = linux_auto.audio.start(env, audio, rate, ch)
@@ -326,6 +371,8 @@ fn pump_link(mut phone: linux_auto.session.Phone, mut link: linux_auto.link.Link
         linux_auto.link.Link.flush(mut link) ?? { fail Error { code: 8 } }
         if link.closed || phone.state == linux_auto.session.ST_CLOSED { break }
         if opt.seconds > 0 && now_ms() >= started + opt.seconds.to_u64() * 1000 { break }
+        if stopping() { break }
+        if phone.peer_required && !phone.tls_up && now_ms() >= started + PEER_HANDSHAKE_MS { break }
         std.sys.Clock.sleep(std.time.millis(8))
     }
     media
@@ -343,6 +390,7 @@ fn pump_usb(mut phone: linux_auto.session.Phone, mut pipe: linux_auto.usb.Pipe, 
             }
             std.sys.Clock.sleep(std.time.millis(20))
             if opt.seconds > 0 && now_ms() >= started + opt.seconds.to_u64() * 1000 { break }
+            if stopping() { break }
             continue
         }
         if waiting {
@@ -368,16 +416,44 @@ fn pump_usb(mut phone: linux_auto.session.Phone, mut pipe: linux_auto.usb.Pipe, 
         linux_auto.usb.Pipe.flush(mut pipe) ?? { fail Error { code: 8 } }
         if pipe.closed || phone.state == linux_auto.session.ST_CLOSED { break }
         if opt.seconds > 0 && now_ms() >= started + opt.seconds.to_u64() * 1000 { break }
+        if stopping() { break }
         std.sys.Clock.sleep(std.time.millis(8))
     }
     media
 }
 
-pub fn serve_tcp(port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
+/// Check a listen address before anything opens. Loopback is always fine.
+/// Any other address must name the certificates it accepts.
+pub fn check_bind(bind: str, opt: Options) -> () fails { Error } {
+    let local = linux_auto.link.is_loopback(bind) ?? { fail Error { code: ERR_BIND_ADDR } }
+    if !local && opt.peer_ca.is_empty() { fail Error { code: ERR_BIND_OPEN } }
+}
+
+/// One line for the errors a user can fix on the command line, else "".
+pub fn explain(code: u16) -> str {
+    if code == ERR_BIND_OPEN {
+        "--bind with a non-loopback address shares the car screen and its touch input with that network. Add --peer-ca FILE with the head unit's certificate or its CA."
+    } else if code == ERR_BIND_ADDR {
+        "--bind takes an IPv4 address of this machine, such as 127.0.0.1"
+    } else if code == ERR_PEER_CA {
+        "--peer-ca must be a readable PEM file with at least one certificate"
+    } else if code == ERR_NO_USB {
+        "no usable USB accessory device. Wired mode needs a kernel that provides /dev/usb_accessory, and access to it. Wireless does not use USB."
+    } else if code == ERR_GADGET_IN_USE {
+        "another USB gadget is configured (on Omamobile, the SSH and recovery link). linux-auto does not replace it."
+    } else {
+        ""
+    }
+}
+
+pub fn serve_tcp(bind: str, port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io, linux_auto.native.X11, linux_auto.native.Wayland } fails { Error } {
+    check_bind(bind, opt)?
     let id = load_identity(opt)?
-    let bound = linux_auto.link.listen(port) ?? { fail Error { code: 10 } }
-    say("listening on ${bound.1}")
-    event("event=listening port=$port")
+    // Reads --peer-ca now, so a bad file stops the command and not the first car.
+    linux_auto.session.Phone.close(open_phone(id, opt)?)
+    let bound = linux_auto.link.listen_on(bind, port) ?? { fail Error { code: 10 } }
+    say("listening on $bind:${bound.1}")
+    event("event=listening bind=$bind port=${bound.1}")
     loop {
         let client = linux_auto.link.accept(bound.0) ?? { fail Error { code: 10 } }
         let .Some(raw) = client else {
@@ -389,12 +465,20 @@ pub fn serve_tcp(port: u16, opt: Options) -> () needs { std.sys.Host, linux_auto
         let phone = open_phone(id, opt)?
         let link = linux_auto.link.Link.tcp(raw)
         let media = Media.idle()
-        let media = pump_link(mut phone, mut link, move media, opt)?
+        let media = try {
+            pump_link(mut phone, mut link, move media, opt)?
+        } catch {
+            Error { code } => {
+                // A stranger must not be able to stop the listener.
+                if !phone.peer_required || phone.tls_up { fail Error { code } }
+                Media.idle()
+            },
+        }
         Media.stop(mut media)
         linux_auto.link.Link.close(mut link)
         linux_auto.session.Phone.close(phone)
         event("event=idle")
-        if opt.seconds > 0 { break }
+        if opt.seconds > 0 || stopping() { break }
     }
     let listener = linux_auto.link.Link.tcp(bound.0)
     linux_auto.link.Link.close(mut listener)
@@ -417,7 +501,13 @@ pub fn serve_usb(mode: i32, opt: Options) -> () needs { std.sys.Host, linux_auto
     let st = linux_auto.usb.status()
     say("udc=${st.udc} accessory=${st.accessory}")
     event("event=waiting_usb udc=${bool_flag(st.udc)} accessory=${bool_flag(st.accessory)}")
-    linux_auto.usb.open(mode) ?? { fail Error { code: 12 } }
+    try {
+        linux_auto.usb.open(mode)?
+    } catch {
+        linux_auto.usb.Error { code } => {
+            fail Error { code: if code == linux_auto.usb.ERR_GADGET_IN_USE { ERR_GADGET_IN_USE } else { ERR_NO_USB } }
+        },
+    }
     let id = load_identity(opt)?
     let phone = open_phone(id, opt)?
     let pipe = linux_auto.usb.Pipe.open_ready()
@@ -665,8 +755,10 @@ pub fn wired_proof() -> () needs { std.sys.Host, linux_auto.native.Io } fails { 
     say("wired one-frame loopback ok")
 }
 
+/// The simulator keeps one certificate, so `--peer-ca` can pin it.
 pub fn hu_sim(host: str, port: u16, width: u32, height: u32, dpi: u32, cert_dir: str) -> () needs { std.sys.Host, linux_auto.tls.Native, linux_auto.native.Io } fails { Error } {
-    let hu_id = linux_auto.certs.generate(std.path.join(cert_dir, "hu"), "hu-sim") ?? { fail Error { code: 1 } }
+    let hu_dir = std.path.join(cert_dir, "hu")
+    let hu_id = linux_auto.certs.ensure(std.path.join(hu_dir, "phone-cert.pem"), std.path.join(hu_dir, "phone-key.pem"), hu_dir) ?? { fail Error { code: 1 } }
     let raw = linux_auto.link.connect(host, port) ?? { fail Error { code: 10 } }
     let hu = linux_auto.headunit.HeadUnit.open(hu_id.cert_pem.view_of(), hu_id.key_pem.view_of(), width, height, dpi) ?? { fail Error { code: 11 } }
     linux_auto.headunit.HeadUnit.begin(mut hu) ?? { fail Error { code: 9 } }

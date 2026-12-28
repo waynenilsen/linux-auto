@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
 namespace linux_auto.runtime_tests
 
 test "usb status reports gadget availability" {
@@ -29,6 +31,26 @@ test "wireless bootstrap proof then aap loopback" {
         opt.cert_dir = "/tmp/linux-auto-test-certs"
         linux_auto.daemon.wireless_proof(opt)?
     }
+}
+
+test "a gadget that is not ours blocks gadget mode" {
+    provide { std.sys.Host, linux_auto.native.Usb } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-gadget")?
+        defer std.test.TempDir.close_quiet(move dir)
+        assert !linux_auto.usb.other_gadget(std.path.join(dir.path(), "missing"))
+        assert !linux_auto.usb.other_gadget(dir.path())
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "linuxauto"))?
+        assert !linux_auto.usb.other_gadget(dir.path())
+        // Omamobile's initramfs gadget, bound or not.
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "g1"))?
+        assert linux_auto.usb.other_gadget(dir.path())
+    }
+}
+
+test "missing usb has its own exit status" {
+    assert linux_auto.daemon.exit_status(linux_auto.daemon.ERR_NO_USB) == 69
+    assert linux_auto.daemon.exit_status(linux_auto.daemon.ERR_GADGET_IN_USE) == 69
+    assert linux_auto.daemon.exit_status(8) == 1
 }
 
 test "tcp loopback streams h264 and delivers touch" {
