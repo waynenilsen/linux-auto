@@ -41,6 +41,41 @@ pub fn base_env() -> Vec<str> needs { std.sys.Env } {
     out
 }
 
+/// Where the user's desktop session keeps its bus, sockets, settings and data.
+/// PipeWire and PulseAudio clients need these as much as apps do.
+const SESSION_VARS: [str; 13] = [
+    "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_DATA_DIRS", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+    "PIPEWIRE_RUNTIME_DIR", "PIPEWIRE_REMOTE", "PULSE_SERVER", "PULSE_RUNTIME_PATH", "PULSE_COOKIE",
+]
+
+/// `base_env` plus the user's session. The bus falls back to the systemd user
+/// bus socket, for a daemon started outside the desktop. No entry when neither exists.
+pub fn session_env() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out = base_env()
+    for name in SESSION_VARS {
+        let value = std.sys.Env.var(name) ?? ""
+        if !value.is_empty() { out.push(env_entry(name, value)) }
+    }
+    let bus = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? ""
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if bus.is_empty() && !runtime.is_empty() {
+        let sock = std.path.join(runtime, "bus")
+        if std.sys.Fs.exists(sock) ?? false {
+            out.push(env_entry("DBUS_SESSION_BUS_ADDRESS", "unix:path=$sock"))
+        }
+    }
+    out
+}
+
+pub fn has_env(environ: Vec<str>, key: str) -> bool {
+    let prefix = "$key="
+    for item in environ {
+        if item.starts_with(prefix) { return true }
+    }
+    false
+}
+
 pub fn set_env(environ: Vec<str>, key: str, value: str) -> Vec<str> {
     let prefix = "$key="
     let kept: Vec<str> = []

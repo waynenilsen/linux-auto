@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: MIT
 """Launch Maps / Phone / Messages onto the car viewport.
 
-omaphone and omamessages are one process with two windows. The car shell
-prefers D-Bus action `open-car-window` on the running app so the portrait
-phone window stays put. If the app is not on the bus, it starts
-`omaphone --car` / `omamessages --car` when that flag exists, otherwise
-the plain binary. Maps uses `gnome-maps --new-window` the same way.
+omaphone and omamessages are one process with two windows. The car shell runs
+in the user's session, so `omaphone --car` hands its command line to the app
+that is already running, together with this process's WAYLAND_DISPLAY: the car
+screen. The app opens that display for its car window (see "Car windows" in
+docs/omamobile.md).
+
+The D-Bus action `open-car-window` is only the fallback for a missing `--car`
+flag. An action carries no display, so the app opens the window on its own
+one. Maps uses `gnome-maps --new-window`.
 
 On disconnect the daemon and companion send `close-car-window`.
 """
@@ -179,8 +183,15 @@ def _plan_omamobile(
     bus_owned: bool | None,
     help_fn: HelpFn | None,
 ) -> LaunchPlan | None:
-    owned = name_owned(bus) if bus_owned is None else bus_owned
     resolved = _which(binary, which)
+    if resolved and supports_flag(resolved, CAR_FLAG, help_text=help_text, help_fn=help_fn):
+        return LaunchPlan(
+            app_id=app_id,
+            argv=(resolved, CAR_FLAG),
+            window_title=title,
+            via="car-flag",
+        )
+    owned = name_owned(bus) if bus_owned is None else bus_owned
     if owned:
         argv = tuple(gdbus_action_argv(bus, path, OPEN_CAR_WINDOW))
         return LaunchPlan(
@@ -194,13 +205,6 @@ def _plan_omamobile(
         )
     if not resolved:
         return None
-    if supports_flag(resolved, CAR_FLAG, help_text=help_text, help_fn=help_fn):
-        return LaunchPlan(
-            app_id=app_id,
-            argv=(resolved, CAR_FLAG),
-            window_title=title,
-            via="car-flag",
-        )
     return LaunchPlan(
         app_id=app_id,
         argv=(resolved,),
@@ -307,4 +311,7 @@ def launch_car_app(app_id: str, *, which: Which | None = None, env: dict[str, st
 def close_car_windows(*, run: RunFn | None = None, env: dict[str, str] | None = None) -> None:
     """Ask omaphone and omamessages to drop their car windows. Best-effort."""
     for plan in close_car_window_plans():
+        # Calling a name nobody owns could start the app just to close its window.
+        if run is None and not name_owned(plan.dbus_dest):
+            continue
         run_plan(plan, run=run, env=env, background=False)

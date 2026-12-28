@@ -25,9 +25,18 @@ Connected — plus negotiated `width×height @ fps`, codec, and the
 
 ## Car viewport (800×480 and 1280×720)
 
-When a head unit connects, `linux-auto` starts an isolated Wayland
-session and launches `linux-auto-car-shell` if it is on `PATH` (the
-native bitmap `car_ui` remains the fallback).
+When a head unit connects, `linux-auto` starts a second, headless Wayland
+compositor (labwc or sway) for the car screen and launches
+`linux-auto-car-shell` on it if that is on `PATH` (the native bitmap
+`car_ui` remains the fallback).
+
+Only the display is separate. The shell, and every app it starts, gets the
+user's own `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR` and XDG config,
+data, state and cache directories, with `WAYLAND_DISPLAY` pointing at the
+car compositor by absolute path. The compositor itself gets no session bus,
+because labwc and sway would otherwise publish their display to the systemd
+user manager and break the phone's desktop. A private bus is started only
+when the user has none.
 
 The shell is landscape, dark, and touch-only:
 
@@ -36,13 +45,14 @@ The shell is landscape, dark, and touch-only:
 - Home dashboard: four glanceable cards (Maps, Now Playing, Phone,
   clock/status). No keyboard. No 8pt chrome.
 - Phone / Messages / Maps follow the omamobile 2-window contract:
-  - Phone: D-Bus `open-car-window` on `org.omamobile.Phone`, else
-    `omaphone --car`, else `omaphone`. Window title: `Phone (Car)`.
-  - Messages: D-Bus `open-car-window` on `org.omamobile.Messages`, else
-    `omamessages --car`, else `omamessages`. Window title:
+  - Phone: `omaphone --car`, else D-Bus `open-car-window` on
+    `org.omamobile.Phone`, else `omaphone`. Window title: `Phone (Car)`.
+  - Messages: `omamessages --car`, else D-Bus `open-car-window` on
+    `org.omamobile.Messages`, else `omamessages`. Window title:
     `Messages (Car)`.
   - Maps: `gnome-maps --new-window`, else `gnome-maps`.
-  - On disconnect, linux-auto sends `close-car-window` to both apps.
+  - On disconnect, linux-auto sends `close-car-window` to both apps, waits
+    for the reply, and only then stops the car compositor.
 - GDK scale is set for the car output so Adwaita apps stay finger-sized
   at WVGA and 720p. Preview the env:
 
@@ -50,6 +60,34 @@ The shell is landscape, dark, and touch-only:
   linux-auto-ui --print-car-env --width 800 --height 480
   linux-auto-ui --print-car-env --width 1280 --height 720 --dpi 160
   ```
+
+### Car windows: what the apps have to do
+
+`omaphone --car` and `omamessages --car` reach the instance that is already
+running, so contacts, messages and the phone agent are the real ones. For
+the window to appear in the car, that instance must open it on the caller's
+display. The versions in omaphone and omamessages PR #8 do not yet: they
+open `Phone (Car)` on their own display, which is the phone. They need to:
+
+1. Add `ApplicationFlags::SEND_ENVIRONMENT` next to `HANDLES_COMMAND_LINE`.
+2. On `--car`, read `command_line.getenv("WAYLAND_DISPLAY")`, open it with
+   `gdk::Display::open()`, call `window.set_display()` before presenting, and
+   add the app's CSS provider to that display too.
+3. On `close-car-window`, destroy the window **and** call
+   `display.close()`. GTK exits the whole process when a display it still has
+   open goes away, so a skipped close would take the phone window with it.
+
+`tests/ui/fake_phone.py` is a minimal app that does this, and
+`tests/ui/test_car_session.py` runs it on two compositors against the real
+daemon: one process, one window on each, and the phone window survives the
+disconnect.
+
+Two limits follow from step 3. If the car compositor crashes, or
+`linux-auto` is killed with SIGKILL, an app with an open car window exits.
+And an app that was first started from the car screen ends with it.
+
+The X11 fallback (`--backend x11`) runs XFCE on a private bus and profile and
+does not use the car shell, so it has no second-window support.
 
 ## Hyprland
 

@@ -274,6 +274,8 @@ class SessionController:
     def disconnect(self) -> None:
         from .car_launch import close_car_windows
 
+        # First: an app that still has a window on the car screen exits with it.
+        close_car_windows()
         proc = self._proc
         self._proc = None
         if proc is not None:
@@ -282,7 +284,6 @@ class SessionController:
                     proc.send_signal(signal.SIGTERM)
             except (OSError, ProcessLookupError, AttributeError):
                 pass
-        close_car_windows()
         self.model.session.state = ConnectionState.IDLE
         self.model.session.error = ""
         self._emit()

@@ -608,6 +608,9 @@ int car_ui_spawn(const uint8_t *name, size_t name_len, int width, int height) {
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
+        // No exec follows, so the daemon's own handlers would stay in place.
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
         setsid();
         int nfd = open("/dev/null", O_RDWR);
         if (nfd >= 0) {

@@ -33,9 +33,10 @@ Wireless share a Bluetooth car picker. Certificates import through a
 sheet, not a terminal. A dedicated **car viewport shell**
 (`linux-auto-car-shell`) fills the headless Wayland output the daemon
 starts for the head unit — left rail, glanceable 800×480 / 1280×720
-dashboard, MPRIS transport. Phone launches `omaphone --car` (or D-Bus
-`open-car-window` on `org.omamobile.Phone`); Messages does the same for
-`omamessages` / `org.omamobile.Messages`; Maps uses `gnome-maps --new-window`.
+dashboard, MPRIS transport. It runs in your own session (same D-Bus, settings
+and data), so Phone's `omaphone --car` is a second window of the running app
+and not a second copy; Messages does the same with `omamessages --car`; Maps
+uses `gnome-maps --new-window`.
 Hyprland rules pin windows titled `Phone (Car)` and `Messages (Car)` to
 the car output. Disconnect sends `close-car-window`.
 

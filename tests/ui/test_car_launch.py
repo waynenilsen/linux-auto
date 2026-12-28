@@ -32,8 +32,13 @@ class CarLaunchTests(unittest.TestCase):
         self.assertFalse(flag_in_help("Usage: linux-auto-ui --car-shell", CAR_FLAG))
         self.assertTrue(flag_in_help("  --new-window           Open a new window", MAPS_NEW_WINDOW))
 
-    def test_phone_prefers_dbus_then_car_flag_then_plain(self) -> None:
+    def test_phone_prefers_car_flag_then_dbus_then_plain(self) -> None:
         which = lambda name: f"/usr/bin/{name}" if name == "omaphone" else None
+        running = plan_phone(which=which, bus_owned=True, help_text="omaphone --car\n")
+        assert running is not None
+        self.assertEqual(running.via, "car-flag")
+        self.assertEqual(running.argv, ("/usr/bin/omaphone", CAR_FLAG))
+
         dbus = plan_phone(which=which, bus_owned=True, help_text="")
         assert dbus is not None
         self.assertEqual(dbus.via, "dbus")

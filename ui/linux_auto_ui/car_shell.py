@@ -58,7 +58,9 @@ class CarShellApplication:
         self.stack = None
         self._clock = None
         self._rail_buttons: dict[str, object] = {}
-        self.app = Adw.Application(application_id=APP_ID_CAR, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        # The shell shares the user's bus. A preview on the phone must not take
+        # over the launch meant for the car screen.
+        self.app = Adw.Application(application_id=APP_ID_CAR, flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.app.connect("activate", self._on_activate)
 
     def run(self, argv: list[str] | None = None) -> int:

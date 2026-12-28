@@ -31,7 +31,7 @@ all: cli lib pc
 
 cli: $(CLI)
 
-$(CLI):
+$(CLI): $(wildcard *.blood cli/*.blood native/*.c native/*.h native/protocols/*)
 	$(BLOOD) build linux_auto.cli.main -o $(CLI)
 
 lib: $(SO) $(A)

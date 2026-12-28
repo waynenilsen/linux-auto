@@ -28,6 +28,10 @@ pub shareable extern service Io {
     fn proc_write(slot: i32, buf: [u8]) -> i32 = "proc_write"
     fn proc_stop(slot: i32) = "proc_stop"
     fn proc_alive(slot: i32) -> i32 = "proc_alive"
+    fn proc_running() -> i32 = "proc_running"
+    fn proc_stop_all() = "proc_stop_all"
+    fn proc_watch_signals() = "proc_watch_signals"
+    fn proc_stop_requested() -> i32 = "proc_stop_requested"
     fn linux_socketpair() -> i32 = "linux_socketpair"
     fn linux_socketpair_end(which: i32) -> i32 = "linux_socketpair_end"
 }

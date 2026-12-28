@@ -58,6 +58,7 @@ pub fn main() -> u8 {
             return linux_auto.certs.run_cli(args[1].clone(), args)
         }
         let opt = linux_auto.options_from(args)
+        if cmd != "wl-grab" && cmd != "car-ui" { linux_auto.daemon.watch_signals() }
         let result = try {
             if cmd == "listen" {
                 let port = linux_auto.parse_port(linux_auto.arg_value(args, "--port"), 5277)
@@ -128,6 +129,7 @@ pub fn main() -> u8 {
             0
         } catch {
             linux_auto.daemon.Error { code } => {
+                linux_auto.daemon.release()
                 say("error $code")
                 let why = linux_auto.daemon.explain(code)
                 if !why.is_empty() { say(why) }

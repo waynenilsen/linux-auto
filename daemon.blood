@@ -53,6 +53,25 @@ pub const ERR_PEER_CA: u16 = 24
 /// A head unit that must identify itself gets this long to finish TLS.
 const PEER_HANDSHAKE_MS: u64 = 10000
 
+/// SIGTERM or SIGINT arrived while a car screen was up. See `watch_signals`.
+fn stopping() -> bool needs { linux_auto.native.Io } {
+    linux_auto.native.Io.proc_stop_requested() != 0
+}
+
+/// Let SIGTERM and SIGINT end a session in order: car windows, then compositor.
+/// For a program's `main` only, since it replaces the process's handlers.
+pub fn watch_signals() needs { linux_auto.native.Io } {
+    linux_auto.native.Io.proc_watch_signals()
+}
+
+/// End whatever a failed session left running, in the same order.
+pub fn release() needs { linux_auto.native.Io, linux_auto.native.Wayland, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if linux_auto.native.Io.proc_running() == 0 { return }
+    linux_auto.display.close_car_windows()
+    linux_auto.native.Wayland.car_ui_stop()
+    linux_auto.native.Io.proc_stop_all()
+}
+
 fn now_ms() -> u64 needs { std.sys.Clock } {
     std.sys.Clock.now() / 1000000
 }
@@ -157,7 +176,7 @@ fn Media.idle() -> Media {
         screen: linux_auto.display.Screen {
             kind: .X11,
             display: "", output: "", width: 0, height: 0, dpi: 0, scale_milli: 1000,
-            root: "", bus: "", env: [], slots: [],
+            root: "", env: [], slots: [],
         },
         enc_on: false,
         enc: linux_auto.capture.Encoder { slot: -1, buf: std.bytes.Bytes.new(), width: 0, height: 0, fps: 0 },
@@ -209,7 +228,7 @@ fn Media.stop(mut m: Media) needs { linux_auto.native.Io, linux_auto.native.X11,
 
 fn Media.ensure_audio(mut m: Media, phone: linux_auto.session.Phone, audio: linux_auto.audio.Choice) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, linux_auto.native.Io } {
     if m.audio_on || !phone.audio_open { return }
-    let env = if m.screen_on { m.screen.env.clone() } else { linux_auto.child.base_env() }
+    let env = linux_auto.child.session_env()
     let rate = if phone.audio_rate == 0 { 48000 } else { phone.audio_rate }
     let ch = if phone.audio_channels == 0 { 2 } else { phone.audio_channels }
     m.audio = linux_auto.audio.start(env, audio, rate, ch)
@@ -342,6 +361,7 @@ fn pump_link(mut phone: linux_auto.session.Phone, mut link: linux_auto.link.Link
         linux_auto.link.Link.flush(mut link) ?? { fail Error { code: 8 } }
         if link.closed || phone.state == linux_auto.session.ST_CLOSED { break }
         if opt.seconds > 0 && now_ms() >= started + opt.seconds.to_u64() * 1000 { break }
+        if stopping() { break }
         if phone.peer_required && !phone.tls_up && now_ms() >= started + PEER_HANDSHAKE_MS { break }
         std.sys.Clock.sleep(std.time.millis(8))
     }
@@ -360,6 +380,7 @@ fn pump_usb(mut phone: linux_auto.session.Phone, mut pipe: linux_auto.usb.Pipe, 
             }
             std.sys.Clock.sleep(std.time.millis(20))
             if opt.seconds > 0 && now_ms() >= started + opt.seconds.to_u64() * 1000 { break }
+            if stopping() { break }
             continue
         }
         if waiting {
@@ -385,6 +406,7 @@ fn pump_usb(mut phone: linux_auto.session.Phone, mut pipe: linux_auto.usb.Pipe, 
         linux_auto.usb.Pipe.flush(mut pipe) ?? { fail Error { code: 8 } }
         if pipe.closed || phone.state == linux_auto.session.ST_CLOSED { break }
         if opt.seconds > 0 && now_ms() >= started + opt.seconds.to_u64() * 1000 { break }
+        if stopping() { break }
         std.sys.Clock.sleep(std.time.millis(8))
     }
     media
@@ -442,7 +464,7 @@ pub fn serve_tcp(bind: str, port: u16, opt: Options) -> () needs { std.sys.Host,
         linux_auto.link.Link.close(mut link)
         linux_auto.session.Phone.close(phone)
         event("event=idle")
-        if opt.seconds > 0 { break }
+        if opt.seconds > 0 || stopping() { break }
     }
     let listener = linux_auto.link.Link.tcp(bound.0)
     linux_auto.link.Link.close(mut listener)
