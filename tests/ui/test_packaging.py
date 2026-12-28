@@ -3,7 +3,12 @@
 
 from __future__ import annotations
 
+import configparser
+import os
+import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -38,6 +43,49 @@ class LicenceTests(unittest.TestCase):
         for path in PKGBUILDS:
             licence = bash(f'startdir=/tmp; CARCH=aarch64; . "{path}"; printf %s "${{license[*]}}"')
             self.assertEqual(licence, "GPL-3.0-or-later AND MIT", str(path))
+
+class ServiceTests(unittest.TestCase):
+    UNIT = ROOT / "pkgbuild" / "linux-auto.service"
+
+    def _unit(self) -> configparser.ConfigParser:
+        unit = configparser.ConfigParser(interpolation=None, strict=False)
+        unit.optionxform = str  # type: ignore[assignment]
+        unit.read(self.UNIT, encoding="utf-8")
+        return unit
+
+    def test_restarts_are_bounded(self) -> None:
+        unit = self._unit()
+        self.assertEqual(unit["Unit"]["ConditionPathExists"], "/dev/usb_accessory")
+        burst = int(unit["Unit"]["StartLimitBurst"])
+        window = int(unit["Unit"]["StartLimitIntervalSec"])
+        self.assertLess(burst * int(unit["Service"]["RestartSec"]), window)
+
+    def test_missing_usb_is_not_retried(self) -> None:
+        unit = self._unit()
+        code = re.search(r"EXIT_NO_USB: u8 = (\d+)", (ROOT / "daemon.blood").read_text(encoding="utf-8"))
+        assert code is not None
+        self.assertEqual(unit["Service"]["RestartPreventExitStatus"], code.group(1))
+
+    def test_service_uses_accessory_mode_only(self) -> None:
+        self.assertIn("usb --mode accessory", self._unit()["Service"]["ExecStart"])
+
+    @unittest.skipUnless(shutil.which("systemd-analyze"), "systemd-analyze is not installed")
+    def test_systemd_accepts_the_unit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / self.UNIT.name
+            text = self.UNIT.read_text(encoding="utf-8")
+            copy.write_text(text.replace("/usr/bin/linux-auto", "/bin/true"), encoding="utf-8")
+            env = {**os.environ, "XDG_RUNTIME_DIR": tmp}
+            proc = subprocess.run(
+                ["systemd-analyze", "--user", "verify", "--man=no", "--recursive-errors=no", str(copy)],
+                capture_output=True, text=True, env=env, check=False,
+            )
+        self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+
+    def test_udev_grants_access_and_starts_nothing(self) -> None:
+        rules = (ROOT / "pkgbuild" / "99-linux-auto-aoa.rules").read_text(encoding="utf-8")
+        active = [line for line in rules.splitlines() if line.strip() and not line.startswith("#")]
+        self.assertEqual(active, ['KERNEL=="usb_accessory", TAG+="uaccess"'])
 
 
 if __name__ == "__main__":
