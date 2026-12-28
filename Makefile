@@ -44,7 +44,7 @@ $(SO): $(CABI_SRC)
 
 $(A): $(CABI_SRC)
 	mkdir -p $(LIBDIR) $(BUILDDIR)
-	cp package.blood $(BUILDDIR)/package.blood.with-libs
+	cp -p package.blood $(BUILDDIR)/package.blood.with-libs
 	python3 -c "import pathlib; p=pathlib.Path('package.blood'); t=p.read_text(); s=t.find('libs: ['); e=t.find(']', s); p.write_text(t[:s]+'libs: []'+t[e+1:] if s>=0 and e>s else t)"
 	$(BLOOD) build linux_auto.cabi --emit staticlib --rt-prefix la -o $(A); status=$$?; \
 	  mv $(BUILDDIR)/package.blood.with-libs package.blood; \

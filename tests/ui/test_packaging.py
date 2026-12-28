@@ -21,6 +21,10 @@ def bash(script: str) -> str:
     return subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True).stdout
 
 
+def field(pkgbuild: Path, name: str) -> list[str]:
+    return bash(f'. "{pkgbuild}"; printf "%s\\n" "${{{name}[@]}}"').split()
+
+
 class LicenceTests(unittest.TestCase):
     def test_every_source_file_names_its_licence(self) -> None:
         skip = {"build", "lib", ".blood", "src", "pkg", "protocols", "target"}
@@ -43,6 +47,34 @@ class LicenceTests(unittest.TestCase):
         for path in PKGBUILDS:
             licence = bash(f'startdir=/tmp; CARCH=aarch64; . "{path}"; printf %s "${{license[*]}}"')
             self.assertEqual(licence, "GPL-3.0-or-later AND MIT", str(path))
+
+
+class PkgbuildTests(unittest.TestCase):
+    def test_compiler_archives_are_pinned_sources(self) -> None:
+        for arch, target in (("aarch64", "arm64"), ("x86_64", "x86_64")):
+            sums = set()
+            for pkgbuild in PKGBUILDS:
+                (url,) = field(pkgbuild, f"source_{arch}")
+                (digest,) = field(pkgbuild, f"sha256sums_{arch}")
+                self.assertRegex(url, rf"^https://\S+-linux-{target}\.tar\.gz$")
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
+                self.assertIn(url.rsplit("/", 1)[1], field(pkgbuild, "noextract"))
+                sums.add(digest)
+            self.assertEqual(len(sums), 1, arch)
+
+    def test_no_source_skips_its_checksum(self) -> None:
+        for pkgbuild in PKGBUILDS:
+            self.assertEqual(len(field(pkgbuild, "source")), len(field(pkgbuild, "sha256sums")))
+            self.assertNotIn("SKIP", field(pkgbuild, "sha256sums"))
+
+    def test_package_functions_download_no_scripts(self) -> None:
+        for pkgbuild in PKGBUILDS:
+            code = "\n".join(
+                line for line in pkgbuild.read_text(encoding="utf-8").splitlines()
+                if not line.lstrip().startswith("#")
+            )
+            self.assertNotRegex(code, r"\b(curl|wget)\b|install\.sh|fetch-blood")
+
 
 class ServiceTests(unittest.TestCase):
     UNIT = ROOT / "pkgbuild" / "linux-auto.service"

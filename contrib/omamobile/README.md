@@ -19,7 +19,9 @@ this directory is the drop-in for `omamobile/omamobile`
   (`curl -sL https://github.com/waynenilsen/linux-auto/archive/refs/tags/vX.Y.Z.tar.gz | sha256sum`),
   and run `tools/build-packages packages/linux-auto`.
 - **Build time:** Blood 0.0.22 publishes `linux-x86_64` and
-  `linux-arm64` compiler archives. The UI is Python + PyGObject, so
+  `linux-arm64` compiler archives. The PKGBUILD lists them as sources with
+  their sha256, and `prepare()` fetches the one Blood dependency at the commit
+  and hash in `package.lock`; `build()` needs no network. The UI is Python + PyGObject, so
   qemu-user does not compile Rust or Node. `check()` runs the GTK-free
   controller tests.
 - Pixel 7 Pro (`cheetah`, `aarch64`) is the reference device.

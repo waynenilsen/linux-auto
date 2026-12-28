@@ -41,6 +41,7 @@ depends=(
 )
 makedepends=(
   clang
+  git
   pkgconf
   python
 )
@@ -57,20 +58,40 @@ optdepends=(
 )
 options=('!debug' '!lto' '!strip')
 source=("linux-auto-$pkgver.tar.gz::https://github.com/waynenilsen/linux-auto/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+# Not a checksum, so that makepkg stops until the release's own is set here.
+sha256sums=('SET_AFTER_TAGGING')
+
+# The Blood compiler, unpacked into its own directory by prepare().
+_blood=0.0.22
+noextract=("blood-$_blood-linux-arm64.tar.gz" "blood-$_blood-linux-x86_64.tar.gz")
+source_aarch64=("https://github.com/anomalyco/blood/releases/download/v$_blood/blood-$_blood-linux-arm64.tar.gz")
+source_x86_64=("https://github.com/anomalyco/blood/releases/download/v$_blood/blood-$_blood-linux-x86_64.tar.gz")
+sha256sums_aarch64=('2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468')
+sha256sums_x86_64=('f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b')
+
+# Only the compiler above, never one from the builder's home, and a package
+# cache inside the build directory.
+_use_blood() {
+  export PATH="$srcdir/blood:$PATH" HOME="$srcdir/home" XDG_CACHE_HOME="$srcdir/home/.cache"
+  export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+}
 
 prepare() {
+  local target=$CARCH
+  [[ $target == aarch64 ]] && target=arm64
+  rm -rf "$srcdir/blood"
+  mkdir -p "$srcdir/blood"
+  bsdtar -xf "$srcdir/blood-$_blood-linux-$target.tar.gz" -C "$srcdir/blood"
   cd "linux-auto-$pkgver"
-  if ! command -v blood >/dev/null 2>&1; then
-    ./tools/fetch-blood.sh "$srcdir/blood-root"
-  fi
+  _use_blood
+  mkdir -p "$HOME"
+  # The one dependency, pinned by commit and hash in package.lock.
+  blood pkg fetch
 }
 
 build() {
   cd "linux-auto-$pkgver"
-  if ! command -v blood >/dev/null 2>&1; then
-    export PATH="$srcdir/blood-root/bin:$PATH"
-  fi
+  _use_blood
   make PREFIX=/usr cli lib
 }
 
