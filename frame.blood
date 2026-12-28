@@ -150,14 +150,16 @@ pub fn Reader.push_split(mut r: Reader, channel: u8, flags: u8, declared: u32, p
         return .None
     }
     let .Some(existing) = r.partial.remove(channel) else { fail Error { code: ERR_CONT } }
+    // One plaintext fragment makes the whole message plaintext.
+    let encrypted = existing.encrypted && is_encrypted(flags)
     let data = append_bytes(move existing.data, payload)
     if data.len() > MAX_MESSAGE { fail Error { code: ERR_OVERFLOW } }
     if existing.declared > 0 && data.len() > existing.declared.to_u64() { fail Error { code: ERR_OVERFLOW } }
     if last {
         let done_flags = flags | (if existing.control { FLAG_CONTROL } else { 0 })
-        return .Some(to_message(channel, done_flags, existing.encrypted, data.view_of())?)
+        return .Some(to_message(channel, done_flags, encrypted, data.view_of())?)
     }
-    let p = Partial { declared: existing.declared, encrypted: existing.encrypted, control: existing.control, data: move data }
+    let p = Partial { declared: existing.declared, encrypted, control: existing.control, data: move data }
     r.partial.insert(channel, move p)
     .None
 }

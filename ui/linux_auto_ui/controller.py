@@ -288,7 +288,7 @@ class SessionController:
         self._emit()
 
     def test_display_argv(self) -> list[str]:
-        return [self.cli.binary, "listen", "--port", "5277", "--backend", self.cfg.backend, "--audio", "none"]
+        return [self.cli.binary, "listen", "--bind", "127.0.0.1", "--port", "5277", "--backend", self.cfg.backend, "--audio", "none"]
 
     def route_audio_argv(self) -> list[str]:
         sink = SINK_NAME

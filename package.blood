@@ -22,6 +22,8 @@ Package {
             "aap_tls_encrypt",
             "aap_tls_decrypt",
             "aap_tls_last_alert",
+            "aap_tls_require_peer",
+            "aap_tls_peer_rejected",
             "aap_cert_inspect",
             "x11_open",
             "x11_close",

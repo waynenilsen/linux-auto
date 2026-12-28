@@ -26,6 +26,8 @@ typedef struct {
     int used;
     int done;
     int last_alert;
+    int peer_required;
+    int peer_rejected;
 } AapTls;
 
 static AapTls slots[AAP_TLS_SLOTS];
@@ -307,6 +309,8 @@ int aap_tls_new_ex(int client, const uint8_t *cert, size_t cert_len,
     slots[id].used = 1;
     slots[id].done = 0;
     slots[id].last_alert = 0;
+    slots[id].peer_required = 0;
+    slots[id].peer_rejected = 0;
     SSL_set_info_callback(ssl, on_info);
     return id;
 }
@@ -314,6 +318,49 @@ int aap_tls_new_ex(int client, const uint8_t *cert, size_t cert_len,
 int aap_tls_new(int client, const uint8_t *cert, size_t cert_len,
                 const uint8_t *key, size_t key_len) {
     return aap_tls_new_ex(client, cert, cert_len, key, key_len, NULL, 0);
+}
+
+// Require a peer certificate that chains to, or is itself, one of the PEM
+// certificates in `ca`. Call before the handshake. Returns 0, or -1.
+int aap_tls_require_peer(int id, const uint8_t *ca, size_t ca_len) {
+    if (id < 0 || id >= AAP_TLS_SLOTS || !slots[id].used || slots[id].done) return -1;
+    if (!ca || ca_len == 0) return -1;
+    BIO *bio = BIO_new_mem_buf(ca, (int)ca_len);
+    if (!bio) return -1;
+    X509_STORE *store = X509_STORE_new();
+    if (!store) {
+        BIO_free(bio);
+        return -1;
+    }
+    int loaded = 0;
+    for (;;) {
+        X509 *x = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+        if (!x) break;
+        int ok = X509_STORE_add_cert(store, x);
+        X509_free(x);
+        if (ok != 1) {
+            loaded = 0;
+            break;
+        }
+        loaded++;
+    }
+    BIO_free(bio);
+    ERR_clear_error();
+    // PARTIAL_CHAIN lets the caller pin a head unit's own certificate.
+    if (loaded == 0 || X509_STORE_set_flags(store, X509_V_FLAG_PARTIAL_CHAIN) != 1 ||
+        SSL_set0_verify_cert_store(slots[id].ssl, store) != 1) {
+        X509_STORE_free(store);
+        return -1;
+    }
+    SSL_set_verify(slots[id].ssl, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+    slots[id].peer_required = 1;
+    return 0;
+}
+
+// 1 when the handshake failed because the peer had no trusted certificate.
+int aap_tls_peer_rejected(int id) {
+    if (id < 0 || id >= AAP_TLS_SLOTS || !slots[id].used) return 0;
+    return slots[id].peer_rejected;
 }
 
 int aap_tls_last_alert(int id) {
@@ -342,12 +389,21 @@ int aap_tls_handshake(int id, const uint8_t *in, size_t in_len,
         if (BIO_write(t->rbio, in, (int)in_len) <= 0) return -1;
     }
     if (!t->done) {
+        ERR_clear_error();
         int r = SSL_do_handshake(t->ssl);
         if (r == 1) {
             t->done = 1;
         } else {
             int err = SSL_get_error(t->ssl, r);
-            if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) return -1;
+            if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) {
+                int why = ERR_GET_REASON(ERR_peek_last_error());
+                if (t->peer_required && (why == SSL_R_CERTIFICATE_VERIFY_FAILED ||
+                                         why == SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE)) {
+                    t->peer_rejected = 1;
+                }
+                ERR_clear_error();
+                return -1;
+            }
         }
     }
     return drain_wbio(t, out, out_cap);

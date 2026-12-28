@@ -10,7 +10,7 @@ fn say(text: str) needs { std.sys.Stdio } {
 fn usage() needs { std.sys.Stdio } {
     say("linux-auto — Android Auto phone for Linux, written in Blood")
     say("usage:")
-    say("  linux-auto listen [--port 5277] [--backend auto|wayland|x11] [--audio auto|pipewire|pulse|none] [--audio-codec auto|pcm|aac] [--no-display] [--cert-mode self-signed|custom]")
+    say("  linux-auto listen [--port 5277] [--bind 127.0.0.1] [--peer-ca FILE] [--backend auto|wayland|x11] [--audio auto|pipewire|pulse|none] [--audio-codec auto|pcm|aac] [--no-display] [--cert-mode self-signed|custom]")
     say("  linux-auto connect --host IP [--port 5277] [--backend auto|wayland|x11] [--audio auto|pipewire|pulse|none] [--audio-codec auto|pcm|aac] [--no-display]")
     say("  linux-auto usb [--mode auto|accessory|gadget] [--backend auto|wayland|x11] [--audio auto|pipewire|pulse|none] [--no-display]")
     say("  linux-auto usb-status")
@@ -19,7 +19,7 @@ fn usage() needs { std.sys.Stdio } {
     say("  linux-auto wired-proof")
     say("  linux-auto loopback [--no-display] [--shots DIR]")
     say("  linux-auto demo [--shots DIR]")
-    say("  linux-auto hu-sim [--host 127.0.0.1] [--port 5277]")
+    say("  linux-auto hu-sim [--host 127.0.0.1] [--port 5277] [--cert-dir DIR]")
     say("  linux-auto cert import --cert <cert.pem> --key <key.pem> [--ca <ca.pem>]")
     say("  linux-auto cert status")
     say("  linux-auto cert clear")
@@ -30,6 +30,10 @@ fn usage() needs { std.sys.Stdio } {
     say("  --cert-mode self-signed|custom   default self-signed; custom uses imported certs")
     say("  --cert PATH --key PATH [--ca PATH]   one-off identity (implies custom)")
     say("  --allow-expired-cert             accept an expired custom certificate")
+    say("Network flags:")
+    say("  --bind ADDR                      listen address (default 127.0.0.1, this machine only)")
+    say("  --peer-ca FILE                   accept only a head unit with this certificate or CA (PEM);")
+    say("                                   required for any --bind that is not loopback")
     say("Desktop head units connect to the phone on TCP 5277. For ADB:")
     say("  adb forward tcp:5277 tcp:5277")
 }
@@ -57,7 +61,8 @@ pub fn main() -> u8 {
         let result = try {
             if cmd == "listen" {
                 let port = linux_auto.parse_port(linux_auto.arg_value(args, "--port"), 5277)
-                linux_auto.daemon.serve_tcp(port, opt)?
+                let bind = linux_auto.arg_value(args, "--bind")
+                linux_auto.daemon.serve_tcp(if bind.is_empty() { linux_auto.link.LOOPBACK } else { bind }, port, opt)?
             } else if cmd == "connect" {
                 let host = linux_auto.arg_value(args, "--host")
                 if host.is_empty() { fail linux_auto.daemon.Error { code: 20 } }
@@ -115,7 +120,7 @@ pub fn main() -> u8 {
                 let host = linux_auto.arg_value(args, "--host")
                 let port = linux_auto.parse_port(linux_auto.arg_value(args, "--port"), 5277)
                 let target = if host.is_empty() { "127.0.0.1" } else { host }
-                linux_auto.daemon.hu_sim(target, port, 1280, 720, 160, "/tmp/linux-auto-certs")?
+                linux_auto.daemon.hu_sim(target, port, 1280, 720, 160, opt.cert_dir)?
             } else {
                 usage()
                 return 1
@@ -124,6 +129,8 @@ pub fn main() -> u8 {
         } catch {
             linux_auto.daemon.Error { code } => {
                 say("error $code")
+                let why = linux_auto.daemon.explain(code)
+                if !why.is_empty() { say(why) }
                 1
             },
         }

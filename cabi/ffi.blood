@@ -40,6 +40,7 @@ pub const ERR_AGAIN: i32 = 15
 pub const ERR_TLS_BAD_CERT: i32 = 16
 pub const ERR_TLS_CLOCK: i32 = 17
 pub const ERR_TLS_DROP: i32 = 18
+pub const ERR_PEER: i32 = 19
 
 pub const BACKEND_AUTO: i32 = 0
 pub const BACKEND_WAYLAND: i32 = 1
@@ -119,6 +120,7 @@ pub struct FfiConfig {
     pub cert: Vec<u8>
     pub key: Vec<u8>
     pub ca: Vec<u8>
+    pub peer_ca: Vec<u8>
     pub cert_dir: str
     pub cert_mode: str
     pub allow_expired: bool
@@ -143,6 +145,7 @@ pub fn FfiConfig.defaults() -> FfiConfig {
         cert: [],
         key: [],
         ca: [],
+        peer_ca: [],
         cert_dir: "/tmp/linux-auto-certs",
         cert_mode: "self-signed",
         allow_expired: false,
@@ -230,6 +233,7 @@ pub fn la_error_string(code: i32) -> std.ffi.CStr {
     if code == ERR_TLS_BAD_CERT { return c"head unit refused certificate" }
     if code == ERR_TLS_CLOCK { return c"certificate expired or not yet valid" }
     if code == ERR_TLS_DROP { return c"tls handshake dropped" }
+    if code == ERR_PEER { return c"head unit certificate not trusted" }
     c"unknown error"
 }
 
@@ -335,6 +339,14 @@ pub fn la_config_set_key_pem(h: u64, pem: [u8]) -> i32 needs { Heap } {
 pub fn la_config_set_ca_pem(h: u64, pem: [u8]) -> i32 needs { Heap } {
     let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
     c.ca = pem.to_vec()
+    put_cfg(h, move c)
+    ok()
+}
+
+@export("la_config_set_peer_ca_pem")
+pub fn la_config_set_peer_ca_pem(h: u64, pem: [u8]) -> i32 needs { Heap } {
+    let .Some(c) = take_cfg(h) else { return err(ERR_HANDLE) }
+    c.peer_ca = pem.to_vec()
     put_cfg(h, move c)
     ok()
 }

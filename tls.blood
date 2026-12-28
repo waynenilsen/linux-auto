@@ -11,6 +11,8 @@ pub shareable extern service Native {
     fn aap_tls_encrypt(id: i32, plain: [u8], mut sealed: [u8]) -> i32 = "aap_tls_encrypt"
     fn aap_tls_decrypt(id: i32, sealed: [u8], mut plain: [u8]) -> i32 = "aap_tls_decrypt"
     fn aap_tls_last_alert(id: i32) -> i32 = "aap_tls_last_alert"
+    fn aap_tls_require_peer(id: i32, ca: [u8]) -> i32 = "aap_tls_require_peer"
+    fn aap_tls_peer_rejected(id: i32) -> i32 = "aap_tls_peer_rejected"
     fn aap_cert_inspect(cert: [u8], key: [u8], ca: [u8], mut out: [u8]) -> i32 = "aap_cert_inspect"
 }
 
@@ -44,6 +46,16 @@ pub fn open_ca(client: bool, cert_pem: [u8], key_pem: [u8], ca_pem: [u8]) -> Ses
     let id = Native.aap_tls_new_ex(if client { 1 } else { 0 }, cert_pem, key_pem, ca_pem)
     if id < 0 { fail Error { code: ERR_NEW } }
     Session { id, client }
+}
+
+/// Accept only a peer whose certificate chains to, or is, one in `ca_pem`.
+/// Call before the handshake. Without it any peer is accepted.
+pub fn require_peer(s: Session, ca_pem: [u8]) -> () needs { Native } fails { Error } {
+    if Native.aap_tls_require_peer(s.id, ca_pem) != 0 { fail Error { code: ERR_NEW } }
+}
+
+pub fn peer_rejected(s: Session) -> bool needs { Native } {
+    Native.aap_tls_peer_rejected(s.id) != 0
 }
 
 pub fn close(s: Session) needs { Native } {

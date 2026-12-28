@@ -120,7 +120,7 @@ Runtime tools used by the daemon: `labwc` or `sway` plus `wlr-randr`/`grim`/`wf-
 
 ## Desktop head unit
 
-The phone listens on TCP 5277, which is what `aare-headunit` and the Desktop Head Unit expect.
+`listen` serves TCP 5277, which is what `aare-headunit` and the Desktop Head Unit expect. It binds `127.0.0.1`, so only programs on this machine can connect.
 
 ```sh
 ./linux-auto listen --port 5277
@@ -145,6 +145,24 @@ ADB forwarding, when the head unit talks to a device that already has the port:
 
 ```sh
 adb forward tcp:5277 tcp:5277
+```
+
+### Listening on a network
+
+Whoever connects sees the car screen and can send touches to it. `listen` therefore refuses any address outside `127.0.0.0/8` unless you also say which head unit may connect:
+
+```sh
+linux-auto listen --bind 192.168.1.20 --peer-ca head-unit.pem
+```
+
+`--peer-ca` takes a PEM file with the head unit's own certificate, or the CA that signed it. The TLS handshake must prove that identity before any video, audio or touch is exchanged, and plaintext messages are dropped after it. A head unit that fails the check is disconnected and `listen` keeps waiting. `--peer-ca` also works with `usb` and `wireless`. Without it those accept any head unit, because the cable or the paired Bluetooth radio picks the car.
+
+To try it with the simulator, which keeps its certificate in `--cert-dir`:
+
+```sh
+linux-auto hu-sim --cert-dir /tmp/sim              # creates /tmp/sim/hu/phone-cert.pem
+linux-auto listen --bind 0.0.0.0 --peer-ca /tmp/sim/hu/phone-cert.pem
+linux-auto hu-sim --host 192.168.1.20 --cert-dir /tmp/sim
 ```
 
 ## Certificates

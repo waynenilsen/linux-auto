@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Wayne Nilsen
+namespace linux_auto.peer_tests
+
+struct Rig {
+    phone: linux_auto.session.Phone
+    hu: linux_auto.headunit.HeadUnit
+}
+
+/// Phone and head unit with their own certificates. `trust` is what the phone
+/// accepts: "" for anyone, "hu" for this head unit, "other" for a different one.
+fn rig(dir: str, trust: str) -> Rig needs { std.sys.Host, linux_auto.tls.Native } fails { std.sys.IoError, std.sys.Nonzero, linux_auto.tls.Error } {
+    let phone_id = linux_auto.certs.generate(std.path.join(dir, "phone"), "phone")?
+    let hu_id = linux_auto.certs.generate(std.path.join(dir, "hu"), "hu")?
+    let phone = linux_auto.session.Phone.open(phone_id.cert_pem.view_of(), phone_id.key_pem.view_of())?
+    if trust == "hu" {
+        linux_auto.session.Phone.require_peer(mut phone, hu_id.cert_pem.view_of())?
+    } else if trust == "other" {
+        let other = linux_auto.certs.generate(std.path.join(dir, "other"), "hu")?
+        linux_auto.session.Phone.require_peer(mut phone, other.cert_pem.view_of())?
+    }
+    let hu = linux_auto.headunit.HeadUnit.open(hu_id.cert_pem.view_of(), hu_id.key_pem.view_of(), 1280, 720, 160)?
+    Rig { phone, hu }
+}
+
+fn close(r: Rig) needs { linux_auto.tls.Native } {
+    linux_auto.session.Phone.close(r.phone)
+    linux_auto.headunit.HeadUnit.close(r.hu)
+}
+
+/// Exchange bytes until video starts. Returns the phone's error code, or 0.
+fn pump(mut r: Rig) -> u16 needs { linux_auto.tls.Native } {
+    linux_auto.headunit.HeadUnit.begin(mut r.hu) ?? { return 99 }
+    let steps: u32 = 0
+    while steps < 40 && !r.phone.video_started {
+        let up = linux_auto.headunit.HeadUnit.take_out(mut r.hu)
+        let code = feed(mut r.phone, up.view_of())
+        if code != 0 { return code }
+        let down = linux_auto.session.Phone.take_out(mut r.phone)
+        if down.len() > 0 {
+            linux_auto.headunit.HeadUnit.on_bytes(mut r.hu, down.view_of()) ?? { return 99 }
+        }
+        steps += 1
+    }
+    0
+}
+
+fn feed(mut phone: linux_auto.session.Phone, wire: [u8]) -> u16 needs { linux_auto.tls.Native } {
+    if wire.len() == 0 { return 0 }
+    try {
+        linux_auto.session.Phone.on_bytes(mut phone, wire)?
+        0
+    } catch {
+        linux_auto.session.Error { code } => code,
+    }
+}
+
+fn plain_frame(channel: u8, control: bool, id: u16, body: [u8]) -> Vec<u8> {
+    let plain = linux_auto.frame.plaintext(id, body)
+    linux_auto.frame.encode_plain(channel, control, false, plain.view_of())
+}
+
+/// The service list a head unit sends, without the head unit.
+fn discovery_wire() -> Vec<u8> {
+    let services: Vec<linux_auto.proto_aap.ServiceInfo> = [linux_auto.proto_aap.ServiceInfo {
+        id: 1, kind: .Video, video: [linux_auto.proto_aap.VideoConfig { resolution: 2, frame_rate: 2, density: 160 }],
+        audio: [], audio_type: 0, codec: 3, touch: [], keys: [],
+    }]
+    let body = linux_auto.proto_aap.encode_discovery_response(linux_auto.proto_aap.DiscoveryResponse {
+        services, display_name: "x", make: "x", model: "x",
+    })
+    plain_frame(0, false, linux_auto.ids.SERVICE_DISCOVERY_RESPONSE, body.view_of())
+}
+
+test "a pinned head unit connects" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-peer")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let r = rig(dir.path(), "hu")?
+        assert pump(mut r) == 0
+        assert r.phone.tls_up
+        assert r.phone.video_started
+        close(r)
+    }
+}
+
+test "a head unit with another certificate is refused before any channel opens" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-peer")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let r = rig(dir.path(), "other")?
+        assert pump(mut r) == linux_auto.session.ERR_PEER
+        assert !r.phone.tls_up
+        assert r.phone.video_ch == 0
+        assert linux_auto.session.failure_hint(r.phone).contains("--peer-ca")
+        close(r)
+    }
+}
+
+test "a peer cannot claim auth without finishing tls" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-peer")?
+        defer std.test.TempDir.close_quiet(move dir)
+        for trust in ["", "hu"] {
+            let r = rig(std.path.join(dir.path(), "t$trust"), trust)?
+            let auth = linux_auto.proto_aap.encode_auth(0)
+            let wire = plain_frame(0, false, linux_auto.ids.AUTH_COMPLETE, auth.view_of())
+            assert feed(mut r.phone, wire.view_of()) == linux_auto.session.ERR_TLS
+            assert !r.phone.tls_up
+            close(r)
+        }
+    }
+}
+
+test "plaintext discovery and touch are ignored before tls" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-peer")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let r = rig(dir.path(), "")?
+        let wire = discovery_wire()
+        assert feed(mut r.phone, wire.view_of()) == 0
+        assert r.phone.video_ch == 0
+        assert linux_auto.session.Phone.take_out(mut r.phone).len() == 0
+        // The same bytes count once the session has reached discovery.
+        r.phone.tls_up = true
+        r.phone.state = linux_auto.session.ST_DISCOVERY
+        let _ = feed(mut r.phone, wire.view_of())
+        assert r.phone.video_ch == 1
+        close(r)
+    }
+}
+
+test "plaintext is ignored after tls when the peer is pinned" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-peer")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let r = rig(dir.path(), "hu")?
+        assert pump(mut r) == 0
+        let ts = linux_auto.proto_aap.encode_ping(1)
+        let _ = linux_auto.session.Phone.take_out(mut r.phone)
+        let wire = plain_frame(0, false, linux_auto.ids.PING_REQUEST, ts.view_of())
+        assert feed(mut r.phone, wire.view_of()) == 0
+        assert linux_auto.session.Phone.take_out(mut r.phone).len() == 0
+        close(r)
+    }
+}
+
+test "a peer ca without a certificate is an error" {
+    provide { std.sys.Host, linux_auto.tls.Native } {
+        let dir = std.test.TempDir.with_prefix("linux-auto-peer")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let r = rig(dir.path(), "")?
+        let junk: Vec<u8> = [1, 2, 3]
+        let refused = try {
+            linux_auto.session.Phone.require_peer(mut r.phone, junk.view_of())?
+            false
+        } catch {
+            linux_auto.tls.Error { .. } => true,
+        }
+        assert refused
+        assert !r.phone.peer_required
+        close(r)
+    }
+}
+
+fn bind_code(bind: str, opt: linux_auto.daemon.Options) -> u16 {
+    try {
+        linux_auto.daemon.check_bind(bind, opt)?
+        0
+    } catch {
+        linux_auto.daemon.Error { code } => code,
+    }
+}
+
+test "only loopback may listen without a peer ca" {
+    let opt = linux_auto.daemon.Options.defaults()
+    assert bind_code(linux_auto.link.LOOPBACK, opt) == 0
+    assert bind_code("127.8.8.8", opt) == 0
+    assert bind_code("0.0.0.0", opt) == linux_auto.daemon.ERR_BIND_OPEN
+    assert bind_code("192.168.1.20", opt) == linux_auto.daemon.ERR_BIND_OPEN
+    assert bind_code("localhost", opt) == linux_auto.daemon.ERR_BIND_ADDR
+    assert linux_auto.daemon.explain(linux_auto.daemon.ERR_BIND_OPEN).contains("--peer-ca")
+    opt.peer_ca = "/some/ca.pem"
+    assert bind_code("0.0.0.0", opt) == 0
+}

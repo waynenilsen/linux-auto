@@ -42,6 +42,7 @@ pub fn options_from(args: Vec<str>) -> linux_auto.daemon.Options {
     } else if !opt.cert.is_empty() && !opt.key.is_empty() {
         opt.cert_mode = "custom"
     }
+    opt.peer_ca = arg_value(args, "--peer-ca")
     opt.allow_expired = has_flag(args, "--allow-expired-cert")
     opt.audio = linux_auto.audio.parse(arg_value(args, "--audio"))
     opt.audio_codec = linux_auto.audio.parse_codec(arg_value(args, "--audio-codec"))

@@ -96,7 +96,9 @@ enum {
     LA_ERR_AGAIN = 15,
     LA_ERR_TLS_BAD_CERT = 16,
     LA_ERR_TLS_CLOCK = 17,
-    LA_ERR_TLS_DROP = 18
+    LA_ERR_TLS_DROP = 18,
+    /** The head unit certificate is missing or not covered by the peer CA. */
+    LA_ERR_PEER = 19
 };
 
 #define LA_BACKEND_AUTO    0
@@ -214,6 +216,12 @@ extern la_error_t la_config_set_cert_dir(la_config_t *cfg, const char *dir);
 extern la_error_t la_config_set_cert_pem(la_config_t *cfg, const uint8_t *pem, size_t len);
 extern la_error_t la_config_set_key_pem(la_config_t *cfg, const uint8_t *pem, size_t len);
 extern la_error_t la_config_set_ca_pem(la_config_t *cfg, const uint8_t *pem, size_t len);
+/**
+ * Accept only head units whose certificate is, or chains to, one in `pem`.
+ * Unset, a session accepts any head unit: set it before serving a socket
+ * that other machines can reach.
+ */
+extern la_error_t la_config_set_peer_ca_pem(la_config_t *cfg, const uint8_t *pem, size_t len);
 /** `mode` is `"self-signed"` (default) or `"custom"` (imported store or PEM). */
 extern la_error_t la_config_set_cert_mode(la_config_t *cfg, const char *mode);
 extern la_error_t la_config_set_allow_expired(la_config_t *cfg, bool on);
@@ -449,7 +457,11 @@ extern la_error_t la_tls_decrypt(la_tls_t *t, const uint8_t *sealed, size_t len,
 /* Transport probes                                                           */
 /* -------------------------------------------------------------------------- */
 
+/** Listen on 127.0.0.1. Port 0 picks a free one. */
 extern la_error_t la_tcp_listen(uint16_t port, int32_t *fd_out, uint16_t *bound_out);
+/** Listen on one IPv4 address, `0.0.0.0` for all. See `la_config_set_peer_ca_pem`. */
+extern la_error_t la_tcp_listen_on(const char *host, uint16_t port, int32_t *fd_out,
+                                   uint16_t *bound_out);
 extern la_error_t la_tcp_accept(int32_t listener, int32_t *fd_out);
 extern la_error_t la_tcp_connect(const char *host, uint16_t port, int32_t *fd_out);
 extern la_error_t la_fd_close(int32_t fd);

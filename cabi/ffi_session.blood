@@ -101,6 +101,7 @@ priv fn map_session_err(code: u16) -> i32 {
     else if code == linux_auto.session.ERR_TLS_BAD_CERT { ERR_TLS_BAD_CERT }
     else if code == linux_auto.session.ERR_TLS_CLOCK { ERR_TLS_CLOCK }
     else if code == linux_auto.session.ERR_TLS_DROP { ERR_TLS_DROP }
+    else if code == linux_auto.session.ERR_PEER { ERR_PEER }
     else { ERR_PROTO }
 }
 
@@ -129,6 +130,7 @@ pub fn la_session_create(cfg: u64) -> u64 {
             snapshot.cert = c.cert.clone()
             snapshot.key = c.key.clone()
             snapshot.ca = c.ca.clone()
+            snapshot.peer_ca = c.peer_ca.clone()
             snapshot.cert_dir = c.cert_dir.clone()
             snapshot.cert_mode = c.cert_mode.clone()
             snapshot.allow_expired = c.allow_expired
@@ -146,6 +148,13 @@ pub fn la_session_create(cfg: u64) -> u64 {
         let .Some(phone) = open_phone(id) else {
             Heap.la__set_error(ERR_TLS)
             return 0
+        }
+        if snapshot.peer_ca.len() > 0 {
+            linux_auto.session.Phone.require_peer(mut phone, snapshot.peer_ca.view_of()) ?? {
+                linux_auto.session.Phone.close(phone)
+                Heap.la__set_error(ERR_TLS)
+                return 0
+            }
         }
         phone.label = snapshot.label.clone()
         phone.device_name = snapshot.device_name.clone()

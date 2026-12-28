@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import os
 import unittest
+from unittest import mock
 
 from linux_auto_ui.cli import CliResult, LinuxAutoCli
 from linux_auto_ui.ffi import error_string, version
@@ -30,8 +32,9 @@ class CliTests(unittest.TestCase):
         self.assertFalse(parse_udev_action("remove", "anything"))
 
     def test_ffi_absent_is_safe(self) -> None:
-        self.assertEqual(version(None), "")
-        self.assertEqual(error_string(1, None), "")
+        with mock.patch.dict(os.environ, {"LINUX_AUTO_LIB": "/nonexistent/liblinux_auto.so"}):
+            self.assertEqual(version(None), "")
+            self.assertEqual(error_string(1, None), "")
 
 
 if __name__ == "__main__":
