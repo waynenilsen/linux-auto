@@ -68,6 +68,7 @@ Package {
             "linux_socketpair",
             "linux_socketpair_end",
             "aoa_open",
+            "aoa_other_gadget",
             "aoa_ready",
             "aoa_read",
             "aoa_write",

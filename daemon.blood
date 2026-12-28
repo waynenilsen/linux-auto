@@ -46,9 +46,19 @@ pub fn Options.defaults() -> Options {
     }
 }
 
+pub const ERR_NO_USB: u16 = 12
 pub const ERR_BIND_OPEN: u16 = 22
 pub const ERR_BIND_ADDR: u16 = 23
 pub const ERR_PEER_CA: u16 = 24
+pub const ERR_GADGET_IN_USE: u16 = 25
+
+/// Process exit status for "wired USB cannot work here", sysexits' EX_UNAVAILABLE.
+/// linux-auto.service lists it in RestartPreventExitStatus, so keep them equal.
+pub const EXIT_NO_USB: u8 = 69
+
+pub fn exit_status(code: u16) -> u8 {
+    if code == ERR_NO_USB || code == ERR_GADGET_IN_USE { EXIT_NO_USB } else { 1 }
+}
 
 /// A head unit that must identify itself gets this long to finish TLS.
 const PEER_HANDSHAKE_MS: u64 = 10000
@@ -427,6 +437,10 @@ pub fn explain(code: u16) -> str {
         "--bind takes an IPv4 address of this machine, such as 127.0.0.1"
     } else if code == ERR_PEER_CA {
         "--peer-ca must be a readable PEM file with at least one certificate"
+    } else if code == ERR_NO_USB {
+        "no usable USB accessory device. Wired mode needs a kernel that provides /dev/usb_accessory, and access to it. Wireless does not use USB."
+    } else if code == ERR_GADGET_IN_USE {
+        "another USB gadget is configured (on Omamobile, the SSH and recovery link). linux-auto does not replace it."
     } else {
         ""
     }
@@ -487,7 +501,13 @@ pub fn serve_usb(mode: i32, opt: Options) -> () needs { std.sys.Host, linux_auto
     let st = linux_auto.usb.status()
     say("udc=${st.udc} accessory=${st.accessory}")
     event("event=waiting_usb udc=${bool_flag(st.udc)} accessory=${bool_flag(st.accessory)}")
-    linux_auto.usb.open(mode) ?? { fail Error { code: 12 } }
+    try {
+        linux_auto.usb.open(mode)?
+    } catch {
+        linux_auto.usb.Error { code } => {
+            fail Error { code: if code == linux_auto.usb.ERR_GADGET_IN_USE { ERR_GADGET_IN_USE } else { ERR_NO_USB } }
+        },
+    }
     let id = load_identity(opt)?
     let phone = open_phone(id, opt)?
     let pipe = linux_auto.usb.Pipe.open_ready()

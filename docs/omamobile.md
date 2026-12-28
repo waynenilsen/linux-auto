@@ -11,9 +11,9 @@ like a phone to the car. Everyday use is the GTK4/libadwaita companion
 ## Zero-CLI phone flow
 
 1. Open **Linux Auto** from the app grid.
-2. Leave **Wired USB-C** selected, plug into the head unit, tap
-   **Connect**. Or switch to **Wireless**, tap **Saved cars**, pick the
-   radio, then Connect.
+2. Switch to **Wireless**, tap **Saved cars**, pick the radio, then
+   **Connect**. **Wired USB-C** needs a kernel with `/dev/usb_accessory`
+   (see "Wired USB and Omamobile's USB link").
 3. If a factory radio refuses the session, open **Certificate** and
    import the PEM identity (never paste CLI errors into the car).
 4. **Car workspace** picks Wayland vs X11, PipeWire vs Pulse, PCM vs AAC,
@@ -108,17 +108,61 @@ linux-auto-car-shell --width 800 --height 480 --demo
 linux-auto-car-shell --width 1280 --height 720 --demo
 ```
 
-## Auto-connect USB
+## Wired USB and Omamobile's USB link
 
-Optional `systemd --user` unit `linux-auto.service` plus
-`/usr/lib/udev/rules.d/99-linux-auto-aoa.rules`. Enable only if you want
-a session without opening the companion:
+A USB device controller (UDC) carries one gadget at a time. On Omamobile the
+initramfs creates it as `/sys/kernel/config/usb_gadget/g1`, with NCM and ACM
+functions, and it is how you SSH into the phone and how you recover it.
+linux-auto leaves it alone:
+
+- **Wireless** uses Bluetooth and Wi-Fi only. It is the mode that works on
+  Omamobile today.
+- **`linux-auto usb`** opens `/dev/usb_accessory` and nothing else. If the
+  kernel has no such device it exits with status 69 and says so. It never
+  falls through to configfs.
+- **`linux-auto usb --mode gadget`** builds its own gadget. It is for a
+  development machine with a free UDC, needs root, and is refused with status
+  69 while any other gadget exists in configfs, bound or not. So on Omamobile
+  it always refuses, also as root.
+
+The Pixel 8 Pro kernel has no `usb_accessory` driver under `drivers/usb`, so
+the device never appears there and the udev rule never matches. It also sends
+only `change` events for the UDC, never `bind`, so a rule could not tell a
+car being plugged in either. **Wired Android Auto does not work on that phone
+yet.**
+
+### How wired mode could coexist
+
+Not implemented. It would have to add a function to the existing gadget, as
+`omamobile-link-gadget` in `omamobile-install-link` does, and not replace it:
+
+1. A root service owned by Omamobile, not this user service, adds one
+   FunctionFS function to `g1` after NCM and ACM, passes its endpoints to the
+   user session, and restores `g1` when it stops, also after a crash
+   (`ExecStopPost=`).
+2. Rebinding `g1` drops SSH for a moment, so it happens only when the user
+   asks for a wired session, never on a plug event, and never while the
+   install link is active.
+3. Open question: Android Auto expects the accessory product ID (`18d1:2d00`)
+   after the AOA handshake, and one gadget has one product ID. Whether head
+   units accept the accessory function beside NCM and ACM needs testing in a
+   car. If they do not, wired mode costs the SSH link for that session and
+   needs a deadman that brings it back.
+
+## Optional user service
+
+`linux-auto.service` starts a wired session without the companion. Nothing
+starts it unless you enable it. The udev rule only grants the logged-in user
+access to `/dev/usb_accessory`:
 
 ```sh
 systemctl --user enable --now linux-auto.service
 ```
 
-The in-app **Auto-connect USB** switch is the everyday path.
+Without `/dev/usb_accessory` systemd skips the unit (`ConditionPathExists=`).
+If the device goes away later the daemon exits with status 69, which is not
+restarted. Other failures are retried after 5 seconds, and after five starts
+within a minute the unit stays stopped until you start it again.
 
 ## Arch package
 

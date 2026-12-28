@@ -314,7 +314,7 @@ def demo_model(width: int = 800, height: int = 480) -> UiModel:
             sink=SINK_NAME,
             bt_address="AA:BB:CC:11:22:33",
         ),
-        usb=UsbStatus(udc=True, accessory=False, plugged=True, hint="USB-C accessory path is ready."),
+        usb=UsbStatus(udc=True, accessory=True, plugged=True, hint="USB-C accessory path is ready."),
         cert=CertReport(
             kind=CertStatusKind.VALID,
             imported=True,

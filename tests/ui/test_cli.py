@@ -24,7 +24,8 @@ class CliTests(unittest.TestCase):
     def test_usb_status(self) -> None:
         st = parse_usb_status("udc=true\naccessory=false\n")
         self.assertTrue(st.udc)
-        self.assertTrue(st.ready)
+        self.assertFalse(st.ready, "a device controller alone is not a car")
+        self.assertTrue(parse_usb_status("udc=true\naccessory=true\n").ready)
         self.assertFalse(parse_usb_status("udc=false\naccessory=false\n").ready)
 
     def test_udev(self) -> None:

@@ -55,6 +55,7 @@ pub shareable extern service Wayland {
 
 pub shareable extern service Usb {
     fn aoa_open(mode: i32) -> i32 = "aoa_open"
+    fn aoa_other_gadget(root: [u8]) -> i32 = "aoa_other_gadget"
     fn aoa_ready() -> i32 = "aoa_ready"
     fn aoa_read(mut buf: [u8]) -> i32 = "aoa_read"
     fn aoa_write(buf: [u8]) -> i32 = "aoa_write"

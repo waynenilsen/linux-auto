@@ -255,9 +255,12 @@ Wired Android Auto is the first transport. The car is the USB host. This machine
 ```sh
 ./linux-auto usb-status
 ./linux-auto usb
+sudo ./linux-auto usb --mode gadget
 ```
 
-`usb` tries `/dev/usb_accessory` first, then builds a configfs FunctionFS gadget:
+`usb` opens `/dev/usb_accessory`, for kernels that provide it, and touches nothing else. Without that device it exits with status 69.
+
+`usb --mode gadget` instead builds a configfs FunctionFS gadget:
 
 - vendor `0x18d1`, product `0x2d00`
 - manufacturer `Android`, product `Android Auto`
@@ -265,7 +268,7 @@ Wired Android Auto is the first transport. The car is the USB host. This machine
 - bulk reads of at least 16 KiB
 - one AAP frame per bulk write
 
-The process needs permission to write configfs and to bind the UDC, typically root. Load `libcomposite` and `usb_f_fs` if the kernel ships them as modules.
+That needs root, a free UDC, and `libcomposite` and `usb_f_fs` if the kernel ships them as modules. It is refused while any other gadget exists in configfs, because a UDC carries only one: on Omamobile that is the SSH and recovery link. See [docs/omamobile.md](docs/omamobile.md).
 
 This development VM has no UDC and no `/dev/usb_accessory`. The gadget path is implemented; hardware bring-up has to happen on a machine with a peripheral-mode controller. The same framing rule is covered without USB by:
 

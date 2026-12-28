@@ -77,8 +77,8 @@ pub fn main() -> u8 {
                 let st = linux_auto.usb.status()
                 say("udc=${st.udc}")
                 say("accessory=${st.accessory}")
-                if !st.udc && !st.accessory {
-                    say("no USB device controller and no /dev/usb_accessory; wired AOA needs a peripheral-mode UDC")
+                if !st.accessory {
+                    say("no /dev/usb_accessory; wired mode needs a kernel that provides it. Wireless does not.")
                 }
             } else if cmd == "wireless" {
                 let bt = linux_auto.arg_value(args, "--bt")
@@ -133,7 +133,7 @@ pub fn main() -> u8 {
                 say("error $code")
                 let why = linux_auto.daemon.explain(code)
                 if !why.is_empty() { say(why) }
-                1
+                linux_auto.daemon.exit_status(code)
             },
         }
         result

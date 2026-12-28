@@ -137,7 +137,7 @@ class UsbStatus:
 
     @property
     def ready(self) -> bool:
-        return self.udc or self.accessory or self.plugged
+        return self.accessory
 
 
 @dataclass

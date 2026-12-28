@@ -120,7 +120,6 @@ install: cli lib pc
 	  $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps \
 	  $(DESTDIR)$(PREFIX)/lib/systemd/user \
 	  $(DESTDIR)$(PREFIX)/lib/udev/rules.d \
-	  $(DESTDIR)$(PREFIX)/lib/udev \
 	  $(DESTDIR)$(PREFIX)/share/licenses/linux-auto \
 	  $(DESTDIR)$(PREFIX)/share/doc/linux-auto
 	install -m 755 $(CLI) $(DESTDIR)$(PREFIX)/bin/linux-auto
@@ -135,7 +134,6 @@ install: cli lib pc
 	install -m 644 pkgbuild/linux-auto.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/linux-auto.svg
 	install -m 644 pkgbuild/linux-auto.service $(DESTDIR)$(PREFIX)/lib/systemd/user/linux-auto.service
 	install -m 644 pkgbuild/99-linux-auto-aoa.rules $(DESTDIR)$(PREFIX)/lib/udev/rules.d/99-linux-auto-aoa.rules
-	install -m 755 pkgbuild/linux-auto-udev.sh $(DESTDIR)$(PREFIX)/lib/udev/linux-auto
 	install -m 644 pkgbuild/hyprland-linux-auto.conf $(DESTDIR)$(PREFIX)/share/linux-auto/hyprland-linux-auto.conf
 	install -m 644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/linux-auto/LICENSE
 	install -m 644 LICENSES/MIT.txt $(DESTDIR)$(PREFIX)/share/licenses/linux-auto/MIT.txt

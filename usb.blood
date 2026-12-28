@@ -7,9 +7,14 @@ pub struct Error {
     pub code: u16
 }
 
+/// Same as `MODE_ACCESSORY`: a gadget is only ever built on explicit request.
 pub const MODE_AUTO: i32 = 0
 pub const MODE_ACCESSORY: i32 = 1
 pub const MODE_GADGET: i32 = 2
+
+pub const ERR_NONE: u16 = 1
+/// Something else, such as Omamobile's SSH and recovery link, owns USB.
+pub const ERR_GADGET_IN_USE: u16 = 5
 
 pub struct Status {
     pub udc: bool
@@ -23,10 +28,18 @@ pub fn status() -> Status needs { linux_auto.native.Usb } {
     }
 }
 
-/// Open the AOA accessory node or build a FunctionFS gadget. Fails when this
-/// machine has neither `/dev/usb_accessory` nor a UDC.
+/// Open `/dev/usb_accessory`, or with `MODE_GADGET` build a FunctionFS gadget.
+/// The gadget is refused while any other gadget exists.
 pub fn open(mode: i32) -> () needs { linux_auto.native.Usb } fails { Error } {
-    if linux_auto.native.Usb.aoa_open(mode) != 0 { fail Error { code: 1 } }
+    let rc = linux_auto.native.Usb.aoa_open(mode)
+    if rc == -2 { fail Error { code: ERR_GADGET_IN_USE } }
+    if rc != 0 { fail Error { code: ERR_NONE } }
+}
+
+/// Whether `root`, a configfs `usb_gadget` directory, holds someone else's gadget.
+pub fn other_gadget(root: str) -> bool needs { linux_auto.native.Usb } {
+    let bytes = std.bytes.of_str(root)
+    linux_auto.native.Usb.aoa_other_gadget(bytes.view_of()) != 0
 }
 
 pub fn ready() -> bool needs { linux_auto.native.Usb } {

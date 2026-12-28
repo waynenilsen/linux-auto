@@ -18,7 +18,8 @@ def parse_usb_status(text: str) -> UsbStatus:
             accessory = line.split("=", 1)[1].strip().lower() in {"true", "1", "yes"}
         elif line:
             hint = line
-    plugged = udc or accessory
+    # A UDC is present on every phone, plugged in or not, and may belong to SSH.
+    plugged = accessory
     if not hint:
         if plugged:
             hint = "A USB head unit path is available. Tap Connect to start Android Auto."
