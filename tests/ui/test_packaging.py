@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PKGBUILDS = (ROOT / "pkgbuild" / "PKGBUILD", ROOT / "contrib" / "omamobile" / "PKGBUILD")
+VERSION = re.compile(r'"(\d+\.\d+\.\d+)"')
 SOURCE_SUFFIXES = (".blood", ".c", ".h", ".cpp", ".rs", ".py", ".sh", ".lua")
 
 
@@ -74,6 +75,21 @@ class PkgbuildTests(unittest.TestCase):
                 if not line.lstrip().startswith("#")
             )
             self.assertNotRegex(code, r"\b(curl|wget)\b|install\.sh|fetch-blood")
+
+    def test_versions_agree(self) -> None:
+        found = {str(path): field(path, "pkgver")[0] for path in PKGBUILDS}
+        for name, line in (
+            ("package.blood", "version:"),
+            ("cli/package.blood", "version:"),
+            ("cabi/package.blood", "version:"),
+            ("cabi/ffi.blood", "pub const VERSION"),
+            ("ui/linux_auto_ui/__init__.py", "__version__"),
+        ):
+            text = next(row for row in (ROOT / name).read_text(encoding="utf-8").splitlines() if line in row)
+            found[name] = VERSION.search(text).group(1)
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        found["Makefile"] = re.search(r"^VERSION \?= (\S+)$", makefile, re.M).group(1)
+        self.assertEqual(len(set(found.values())), 1, found)
 
 
 class ServiceTests(unittest.TestCase):

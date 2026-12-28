@@ -7,7 +7,7 @@
 # libadwaita companion is Python, so qemu-user package builds do not
 # pull a Rust or Node toolchain.
 pkgname=linux-auto
-pkgver=0.1.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Linux Auto: Android Auto phone + touch-first Omamobile companion"
 arch=(aarch64 x86_64)

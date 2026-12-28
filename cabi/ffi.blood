@@ -19,7 +19,7 @@ pub shareable extern service Heap {
 }
 
 pub const ABI: u32 = 2
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.3.0"
 
 pub const OK: i32 = 0
 pub const ERR_INVALID_ARG: i32 = 1
@@ -201,7 +201,7 @@ pub fn put_cfg(h: u64, move c: FfiConfig) {
 
 @export("la_version")
 pub fn la_version() -> std.ffi.CStr {
-    c"0.1.0"
+    c"0.3.0"
 }
 
 @export("la_abi_version")

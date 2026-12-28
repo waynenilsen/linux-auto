@@ -63,7 +63,7 @@ extern "C" {
 /* Version                                                                    */
 /* -------------------------------------------------------------------------- */
 
-/** Library version string, e.g. "0.1.0". Static storage, never free. */
+/** Library version string, e.g. "0.3.0". Static storage, never free. */
 extern const char *la_version(void);
 
 /** Stable C ABI number. Compare against `LA_ABI_VERSION`. */

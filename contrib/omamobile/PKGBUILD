@@ -14,7 +14,7 @@
 # (`curl -sL https://github.com/waynenilsen/linux-auto/archive/refs/tags/vX.Y.Z.tar.gz | sha256sum`),
 # and run tools/build-packages packages/linux-auto.
 pkgname=linux-auto
-pkgver=0.1.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Linux Auto: Android Auto phone + touch-first Omamobile companion"
 arch=(aarch64 x86_64)

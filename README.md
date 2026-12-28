@@ -58,14 +58,14 @@ Blood 0.0.22 is pre-alpha. Its TLS stack speaks TLS 1.3 and has no client certif
 
 ## Using from Blood
 
-A Blood program can depend on this repository as a Git package. After `v0.1.0` is tagged on `main`, this is the compiler-verified `Dep` (Blood 0.0.22):
+A Blood program can depend on this repository as a Git package. After `v0.3.0` is tagged on `main`, this is the compiler-verified `Dep` (Blood 0.0.22):
 
 ```blood
 Dep {
     name: "linux_auto"
     source: .Git {
         url: "https://github.com/waynenilsen/linux-auto.git"
-        tag: "v0.1.0"
+        tag: "v0.3.0"
     }
     allow_ffi: true
     caps: [.Clock, .Db, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]

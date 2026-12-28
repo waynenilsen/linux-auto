@@ -10,7 +10,7 @@
 /// Consumers must set `allow_ffi: true` (OpenSSL TLS 1.2 plus native I/O).
 Package {
     name: "linux_auto"
-    version: "0.1.0"
+    version: "0.3.0"
     deps: [Dep { name: "proto", source: .Blood }]
     ffi: Ffi {
         symbols: [

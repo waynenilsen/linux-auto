@@ -3,7 +3,7 @@
 # the static archive is produced from a libs-free copy of the root manifest.
 
 PREFIX ?= /usr/local
-VERSION ?= 0.1.0
+VERSION ?= 0.3.0
 BLOOD ?= blood
 CC ?= cc
 CXX ?= c++
